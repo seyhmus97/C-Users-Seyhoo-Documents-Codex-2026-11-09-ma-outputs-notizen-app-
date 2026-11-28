@@ -50,7 +50,7 @@ export const fountainTaper = (index: number, count: number, taperStart = true, t
  * strength 0 = aus (Punkt = Stiftposition), 1 = sehr ruhig.
  */
 export const stabilize = (last: { x: number; y: number }, target: { x: number; y: number }, strength: number) => {
-  const k = 1 - clamp(strength, 0, 1) * 0.72;
+  const k = 1 - clamp(strength, 0, 1) * 0.4;
   return { x: last.x + (target.x - last.x) * k, y: last.y + (target.y - last.y) * k };
 };
 

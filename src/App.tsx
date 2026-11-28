@@ -352,6 +352,24 @@ export default function App() {
   // Im Lernraum gehört die Breite der Gruppennotiz: die persönliche Bibliothek bleibt dort ausgeblendet
   const showLib = lib && !(GROUPS_ENABLED && studySpace);
   const hits = q.trim() ? nodes.filter((n) => n.name.toLowerCase().includes(q.trim().toLowerCase())) : null;
+  const libraryScrollRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const list = libraryScrollRef.current;
+    if (!showLib || !list) return;
+    const key = `xnts-library-scroll:${libView}`;
+    try {
+      const saved = Number(localStorage.getItem(key));
+      if (Number.isFinite(saved) && saved >= 0) list.scrollTop = saved;
+    } catch { /* nur Komfort */ }
+    let timer = 0;
+    const save = () => { try { localStorage.setItem(key, String(list.scrollTop)); } catch { /* nur Komfort */ } };
+    const later = () => { clearTimeout(timer); timer = window.setTimeout(save, 160); };
+    const flush = () => { clearTimeout(timer); save(); };
+    list.addEventListener("scroll", later, { passive: true });
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", flush);
+    return () => { flush(); list.removeEventListener("scroll", later); window.removeEventListener("pagehide", flush); document.removeEventListener("visibilitychange", flush); };
+  }, [showLib, libView]);
 
   return (
     <div className="notiz-app h-screen flex bg-slate-100 text-slate-800" data-theme={darkMode ? "dark" : "light"}>
@@ -394,7 +412,7 @@ export default function App() {
               </div>
             )}
           </div>
-          <nav className="flex-1 overflow-auto p-2 space-y-0.5">
+          <nav ref={libraryScrollRef} className="flex-1 overflow-auto p-2 space-y-0.5">
             {hits ? (hits.length ? hits.map((n) => row(n, 0, true)) : <div className="notiz-library-empty notiz-library-empty--search"><span aria-hidden="true">⌕</span><strong>Keine Treffer</strong><p>Versuche einen anderen Suchbegriff.</p><button onClick={() => setQ("")}>Suche leeren</button></div>)
               : nodes.length ? (libView === "tree" ? nodes.filter((n) => !n.parentId).map((n) => row(n, 0)) : libFlat())
               : <div className="notiz-library-empty"><div className="notiz-library-empty-art" aria-hidden="true"><span>✳</span><i>✎</i></div><strong>Dein Notizraum beginnt hier</strong><p>Erstelle eine Notiz für deine Ideen oder einen Ordner, um Themen zu sammeln.</p><button className="notiz-library-empty-primary" onClick={() => add(null, "note")}>＋ Erste Notiz</button><button onClick={() => add(null, "folder")}>Ordner anlegen</button></div>}

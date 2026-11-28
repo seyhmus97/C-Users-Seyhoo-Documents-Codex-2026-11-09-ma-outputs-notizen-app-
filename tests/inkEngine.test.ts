@@ -93,6 +93,7 @@ test("fountainTaper: Abschnitte an PDF-/Schreibflächen-Grenzen werden dort NICH
 test("stabilize: Stärke 0 folgt dem Stift exakt, höhere Stärke bleibt zurück, immer in Richtung Ziel", () => {
   const last = { x: 0, y: 0 }, target = { x: 10, y: -20 };
   assert.deepEqual(stabilize(last, target, 0), target);
+  assert.equal(stabilize(last, target, 0.5).x, 8); // mittlere Glättung bleibt nah am Stift und fühlt sich direkt an
   let prev = 10;
   for (const s of [0.25, 0.5, 0.75, 1]) {
     const f = stabilize(last, target, s);

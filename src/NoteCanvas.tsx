@@ -1127,27 +1127,32 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
 
   /* ───── Leseposition je Notiz: beim Wiederöffnen genau dort weitermachen, wo man aufgehört hat (Position + Zoom) ───── */
   const viewKey = "xnts-view:" + noteId;
-  const viewRestored = useRef(false);
+  const viewRestored = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (!readyN || viewRestored.current) return;
-    viewRestored.current = true;
+    if (!readyN || viewRestored.current === noteId) return;
+    const sc = scRef.current;
+    if (!sc) return;
+    viewRestored.current = noteId;
     let v: { x: number; y: number; z: number } | null = null;
     try { v = JSON.parse(localStorage.getItem(viewKey) ?? "null"); } catch { v = null; }
-    const sc = scRef.current;
-    if (!sc || !v || !Number.isFinite(v.y)) return;
+    if (!v || !Number.isFinite(v.y)) return;
     const z = clamp(Number.isFinite(v.z) ? v.z : zoomRef.current, MIN_Z, MAX_Z), x = Number.isFinite(v.x) ? v.x : 0;
     if (Math.abs(z - zoomRef.current) > 1e-4) { restoreScroll.current = { left: x * z, top: v.y * z }; zoomRef.current = z; setZoomState(z); }
     else { sc.scrollLeft = x * z; sc.scrollTop = v.y * z; schedule(); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readyN]);
+  }, [readyN, noteId]);
   useEffect(() => {
     const sc = scRef.current;
     if (!sc) return;
+    const noteKey = noteId;
     let t = 0;
-    const store = () => { if (!viewRestored.current) return; const z = zoomRef.current; try { localStorage.setItem(viewKey, JSON.stringify({ x: sc.scrollLeft / z, y: sc.scrollTop / z, z })); } catch { /* nur Komfort */ } };
+    const store = () => { if (viewRestored.current !== noteKey) return; const z = zoomRef.current; try { localStorage.setItem(viewKey, JSON.stringify({ x: sc.scrollLeft / z, y: sc.scrollTop / z, z })); } catch { /* nur Komfort */ } };
     const later = () => { clearTimeout(t); t = window.setTimeout(store, 250); };
+    const flush = () => { clearTimeout(t); store(); };
     sc.addEventListener("scroll", later, { passive: true });
-    return () => { clearTimeout(t); store(); sc.removeEventListener("scroll", later); };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", flush);
+    return () => { flush(); sc.removeEventListener("scroll", later); window.removeEventListener("pagehide", flush); document.removeEventListener("visibilitychange", flush); };
   }, [viewKey]);
 
   /* ───── Verlauf (Undo/Redo über Snapshots; Striche sind unveränderlich) ───── */
@@ -1364,7 +1369,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       const top = topsRef.current[s.blockId] ?? 0, bb = bbox(s), isSel = sel.current.has(s.id);
       const oy = isSel ? dragOff.current.y : 0;
       if (isSel && xf.current) { const t = xformStroke(s, xf.current); if (hl) paintHl(t); else paintAdaptive(ctx, t); continue; }
-      if (top + bb.y1 + oy < v0 || top + bb.y0 + oy > v1) continue;
+      const bleed = hl ? s.size * 2.5 : 0; // dicke Marker bleiben auch am Anschnittrand sichtbar
+      if (top + bb.y1 + oy + bleed < v0 || top + bb.y0 + oy - bleed > v1) continue;
       if (hl) paintHl(s, isSel ? dragOff.current.x : 0, oy); else paintAdaptive(ctx, s, isSel ? dragOff.current.x : 0, oy);
     }
     if (cur.current) { if (cur.current.tool === "highlighter") paintHl(cur.current); else paintAdaptive(ctx, cur.current); }
@@ -1415,7 +1421,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     ctx.restore();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tool, size, darkMode, pressureSensitivity, eraserSize]);
-  const schedule = useCallback(() => { cancelAnimationFrame(raf.current); raf.current = requestAnimationFrame(draw); }, [draw]);
+  const schedule = useCallback(() => {
+    if (raf.current) return; // Scrollereignisse bündeln, damit der Marker-Canvas nicht zwischen Frames leer bleibt
+    raf.current = requestAnimationFrame(() => { raf.current = 0; draw(); });
+  }, [draw]);
   useEffect(schedule, [blocks, tool, size, darkMode, schedule]);
   // Radierergröße geändert (Punkte oder Schieberegler): Kreis sofort in Echtzeit zeigen, nach 1,2 s wieder ausblenden
   const eraserSizeMounted = useRef(false);
@@ -1709,7 +1718,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       el.style.willChange = "transform"; el.style.transformOrigin = "0 0";
       el.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${k})`;
     }
-    cancelAnimationFrame(raf.current); draw();
+    cancelAnimationFrame(raf.current); raf.current = 0; draw();
   };
   const touchDown = (e: React.PointerEvent) => {
     const now = performance.now(), g = gesture.current, x = e.clientX, y = e.clientY;
