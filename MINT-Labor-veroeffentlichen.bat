@@ -19,7 +19,7 @@ if not exist dist\mint-labor\index.html (echo dist\mint-labor fehlt nach dem Bui
 echo [4/5] Online-Stand holen und Commit erstellen ...
 git pull --ff-only origin main || goto fehler
 git add -- %DATEIEN% || goto fehler
-git commit -m "MINT-Labor als eigenstaendige, installierbare App unter /mint-labor/" -- %DATEIEN% || goto fehler
+git commit -m "MINT-Labor: iPad-/Touch-Bedienung (scrollbare Seite, Zoom, grosse Tippflaechen)" -- %DATEIEN% || goto fehler
 echo [5/5] Hochladen (evtl. GitHub-Anmeldung) ...
 git push origin main || goto fehler
 echo.
