@@ -1,5 +1,5 @@
 // MINT-Labor Service Worker – automatisch erzeugt von scripts/build-mint-labor.mjs
-const CACHE = "mint-labor-8d9cae86ce";
+const CACHE = "mint-labor-e76d0eb392";
 const FONTS = "mint-labor-fonts";
 const FILES = ["./","index.html","manifest.webmanifest","icon-192.png","icon-512.png","maskable-512.png","apple-touch-icon.png"];
 self.addEventListener("install", (e) => {

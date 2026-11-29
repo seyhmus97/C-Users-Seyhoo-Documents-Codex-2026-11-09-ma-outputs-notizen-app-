@@ -26,15 +26,54 @@ const css = `<style>
 html, body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
 body { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 #toast { bottom: calc(20px + env(safe-area-inset-bottom)); }
+/* Touch-Geräte (iPad, Handy): keine schwebenden Fenster in einem festen Rahmen, sondern eine normal
+   scrollbare Seite mit Karten untereinander – Wischen und Zwei-Finger-Zoom macht der Browser selbst. */
 @media (pointer: coarse) {
-  input, select, textarea { font-size: 16px; } /* verhindert Auto-Zoom in iPad-Safari */
-  .win-x { width: 40px; height: 40px; }
-  .mini { padding: 6px 10px; }
-  .tabs button { padding: 9px 12px; }
+  html, body { height: auto; min-height: 100%; overscroll-behavior: auto; }
+  body { display: block; }
+  .bar { position: sticky; top: 0; grid-template-columns: auto 1fr auto; padding: 6px 12px; }
+  .brand .badge, .tbtn.ghost, .sep { display: none; }
+  .tools { justify-self: center; }
+  .tbtn { width: 48px; height: 48px; }
+  .right label { display: none; }
+  .right select { max-width: 42vw; padding: 10px; }
+  #mint-pop { position: fixed; top: calc(70px + env(safe-area-inset-top)); }
+  .pop-row { padding: 14px 12px; }
+  #desk { overflow: visible; display: flex; flex-direction: column; gap: 14px; padding: 12px 12px calc(24px + env(safe-area-inset-bottom)); }
+  .win { position: static !important; width: auto !important; max-height: none; box-shadow: 0 4px 16px rgb(25 22 32 / 14%); }
+  .win-body { overflow: visible; padding: 12px 14px 18px; }
+  .win-head { cursor: default; touch-action: auto; position: sticky; top: calc(62px + env(safe-area-inset-top)); z-index: 5; }
+  .grip { display: none; }
+  .note { position: static; width: auto; inset: auto; order: 99; max-height: 60vh; display: flex; }
+  .note-empty { font-size: 14px; }
+  input, select, textarea { font-size: 16px; min-height: 44px; } /* 16 px verhindert Auto-Zoom in iPad-Safari */
+  table.edit input { min-height: 40px; }
+  .win-x { width: 44px; height: 44px; }
+  .mini { padding: 8px 12px; }
+  .tabs { position: sticky; top: calc(116px + env(safe-area-inset-top)); z-index: 4; background: var(--card); padding-top: 6px; }
+  .tabs button { padding: 10px 14px; }
+  .btn { padding: 12px 16px; }
+  .checks label { padding: 8px 0; }
+  .tw { -webkit-overflow-scrolling: touch; }
 }
 </style>`;
 
 const sw = `<script>
+// Touch-Geräte: neu geöffnete Fenster als oberste Karte einreihen und dorthin scrollen.
+if (matchMedia("(pointer: coarse)").matches) {
+  addEventListener("DOMContentLoaded", () => {
+    const desk = document.getElementById("desk");
+    if (!desk) return;
+    new MutationObserver((list) => {
+      for (const m of list) for (const n of m.addedNodes) {
+        if (n.nodeType === 1 && n.classList.contains("win") && desk.firstElementChild !== n) {
+          desk.prepend(n);
+          requestAnimationFrame(() => scrollTo({ top: 0, behavior: "smooth" }));
+        }
+      }
+    }).observe(desk, { childList: true });
+  });
+}
 if ("serviceWorker" in navigator) {
   addEventListener("load", () => navigator.serviceWorker.register("sw.js", { scope: "./" }).catch(() => {}));
 }
