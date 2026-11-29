@@ -11,6 +11,7 @@
     "build:native": "tsc -b && vite build --mode native && node scripts/prepare-native.mjs",
     "build:native:solo": "tsc -b && vite build --mode native-solo && node scripts/prepare-native.mjs",
     "preview": "vite preview",
+    "mint-labor": "node scripts/build-mint-labor.mjs",
     "generate-pwa-assets": "pwa-assets-generator",
     "icons:generate": "pnpm tauri icon public/pwa-512x512.png --output src-tauri/icons",
     "native:sync": "pnpm run icons:generate && pnpm run build:native && pnpm cap sync",

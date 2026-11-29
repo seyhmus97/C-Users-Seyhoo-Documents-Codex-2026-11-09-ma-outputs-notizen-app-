@@ -60,7 +60,8 @@ XNTS steht für Xnotes. Die offizielle Web- und Installationsversion ist derzeit
 ## MINT-/Physiklabor (Testversion, getrennt von der App)
 
 - `src/physik/` enthält den Rechenkern fürs HHN-Physikpraktikum: Rundung und Konsistenz nach Musterbericht, Geräte-Toleranzen (Kontron 4121, Keithley 130A, Benning MM 5-2, MA 2H, ALMEMO 3290-8, EKM 265, Sartorius CPA6202P), Statistik, gewichteter Mittelwert, Fehlerfortpflanzung, gewichtete Ausgleichsrechnung (Fehler wie gnuplot), Gnuplot-Skripte und Versuchs-Rechner X1, M2, O1, S1, S2, W3, A1, E1. Die XNTS-App lädt diese Dateien noch nicht.
-- `MINT-Labor-Test/index.html` ist eine eigenständige Test-App mit dem geplanten zweistufigen MINT-Menü (Mathematik, Physik, Elektrotechnik) und verschiebbaren Fenstern. Sie wird nicht mitgebaut und nicht veröffentlicht.
+- `MINT-Labor-Test/index.html` ist eine eigenständige Test-App mit dem geplanten zweistufigen MINT-Menü (Mathematik, Physik, Elektrotechnik) und verschiebbaren Fenstern.
+- **Eigenständige MINT-Labor-App (PWA):** `node scripts/build-mint-labor.mjs` (bzw. `pnpm mint-labor`) erzeugt daraus `public/mint-labor/` mit eigenem Manifest, Symbol (Erlenmeyerkolben), Service Worker (offline) und iPad-Anpassungen. Online unter `…/mint-labor/` der XNTS-Website, installierbar auf iPad/iPhone über Safari › Teilen › „Zum Home-Bildschirm“. XNTS lädt sie weiterhin nicht; der XNTS-Service-Worker ignoriert den Ordner (`globIgnores`, `navigateFallbackDenylist`). Veröffentlichen: `MINT-Labor-veroeffentlichen.bat`.
 - `tests/physik.test.ts` rechnet Musterbericht, FR-Beispiele und X1-Folien nach (`pnpm test`: 75 Tests).
 - Offen: Freigabe der Test-App, danach Übernahme in die App; 3D-Modelle brauchen Three.js.
 

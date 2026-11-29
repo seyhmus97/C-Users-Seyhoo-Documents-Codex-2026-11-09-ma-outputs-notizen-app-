@@ -48,9 +48,11 @@ export default defineConfig(({ mode }) => {
         },
         workbox: {
           globPatterns: ["**/*.{html,js,mjs,css,svg,png,webp,webmanifest,json,woff2}"],
+          // Die eigenständige MINT-Labor-App (public/mint-labor/) hat einen eigenen Service Worker.
+          globIgnores: ["mint-labor/**"],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           navigateFallback: base + "index.html",
-          navigateFallbackDenylist: [/\/app\.html$/],
+          navigateFallbackDenylist: [/\/app\.html$/, /\/mint-labor\//],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
         },
