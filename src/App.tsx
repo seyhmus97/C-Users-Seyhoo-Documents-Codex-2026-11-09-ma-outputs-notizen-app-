@@ -193,7 +193,17 @@ export default function App() {
   };
   const commit = (id: string, v: string) => { if (v.trim()) patch(id, { name: v.trim() }); setEdit(null); };
   const open = (n: N) => {
-    if (n.type === "folder") patch(n.id, { open: !n.open });
+    if (n.type === "folder") {
+      patch(n.id, { open: !n.open });
+      // Ordner aufklappen: direkt mit der zuletzt benutzten Notiz darin weitermachen (sofern die aktuelle nicht schon darin liegt)
+      if (!n.open) {
+        const inside = desc(n.id);
+        if (!(active && inside.includes(active))) {
+          const last = nodes.filter((x) => x.type === "note" && x.opened && inside.includes(x.id)).sort((a, b) => (b.opened ?? 0) - (a.opened ?? 0))[0];
+          if (last) { setActive(last.id); patch(last.id, { opened: Date.now() }); }
+        }
+      }
+    }
     else {
       setActive(n.id); patch(n.id, { opened: Date.now() });
       if (window.matchMedia("(max-width: 1279px)").matches) setLib(false);

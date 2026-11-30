@@ -19,6 +19,16 @@ export async function saveFile(blob: Blob, filename: string) {
     await Share.share({ title: safeName, url: uri, dialogTitle: "Datei speichern oder teilen" });
     return;
   }
+  // iPad/iPhone: Teilen-Menü des Systems („In Dateien sichern“, AirDrop, Mail …). Ein normaler Download landet dort
+  // oft in einer Vorschau ohne Rückweg in die App.
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (ios && typeof navigator.share === "function" && typeof navigator.canShare === "function") {
+    const file = new File([blob], safeName, { type: blob.type || "application/octet-stream" });
+    if (navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: safeName }); return; }
+      catch (err) { if ((err as DOMException)?.name === "AbortError") return; /* sonst (z. B. Geste abgelaufen): normaler Download */ }
+    }
+  }
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

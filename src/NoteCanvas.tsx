@@ -1150,8 +1150,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     if (!sc) return;
     const noteKey = noteId;
     let t = 0;
-    const store = () => { if (viewRestored.current !== noteKey) return; const z = zoomRef.current; try { localStorage.setItem(viewKey, JSON.stringify({ x: sc.scrollLeft / z, y: sc.scrollTop / z, z })); } catch { /* nur Komfort */ } };
-    const later = () => { clearTimeout(t); t = window.setTimeout(store, 250); };
+    // Position beim Scrollen sofort im Speicher festhalten. Beim Wechsel zu einer anderen Notiz ist der Bildlauf schon die
+    // neue (bzw. vom Browser gekürzte) Position – die darf NICHT unter der alten Notiz gespeichert werden (sonst landete man
+    // beim Zurückkehren oben statt an der letzten Stelle).
+    let last: { x: number; y: number; z: number } | null = null;
+    const read = () => { if (viewRestored.current !== noteKey) return; const z = zoomRef.current; last = { x: sc.scrollLeft / z, y: sc.scrollTop / z, z }; };
+    const store = () => { if (!last) return; try { localStorage.setItem(viewKey, JSON.stringify(last)); } catch { /* nur Komfort */ } };
+    const later = () => { read(); clearTimeout(t); t = window.setTimeout(store, 250); };
     const flush = () => { clearTimeout(t); store(); };
     sc.addEventListener("scroll", later, { passive: true });
     window.addEventListener("pagehide", flush);

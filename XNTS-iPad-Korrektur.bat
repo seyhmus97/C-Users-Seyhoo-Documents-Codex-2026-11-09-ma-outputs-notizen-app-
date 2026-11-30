@@ -2,7 +2,7 @@
 rem XNTS iPad-Korrektur hochladen: Finger-Scrollen/Zoomen und Apple-Pencil-Striche (Scribble).
 rem Laedt nur src/NoteCanvas.tsx und diese Datei hoch.
 cd /d "%~dp0"
-set DATEIEN=src/NoteCanvas.tsx src/App.tsx src/style.css XNTS-iPad-Korrektur.bat
+set DATEIEN=src/NoteCanvas.tsx src/App.tsx src/saveFile.ts XNTS-iPad-Korrektur.bat
 echo ===== XNTS iPad-Korrektur veroeffentlichen =====
 echo.
 where git >nul 2>nul || (echo Git fehlt. & goto fehler)
@@ -18,7 +18,7 @@ call %PNPM% run build:solo || goto fehler
 echo [4/5] Online-Stand holen und Commit erstellen ...
 git pull --ff-only origin main || goto fehler
 git add -- %DATEIEN% || goto fehler
-git commit -m "iPad: natives Scrollen mit Schwung, Zwei-Finger-Zoom, Stift ohne Systemscrollen, Umbenennen-Feld 16 px" -- %DATEIEN% || goto fehler
+git commit -m "Letzte Position je Notiz zuverlaessig merken, Ordner oeffnet letzte Notiz, iPad-Export ueber Teilen-Menue" -- %DATEIEN% || goto fehler
 echo [5/5] Hochladen ...
 git push origin main || goto fehler
 echo.
