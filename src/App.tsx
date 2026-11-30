@@ -253,7 +253,7 @@ export default function App() {
           onContextMenu={(e) => { if (edit === n.id || moving) return; e.preventDefault(); openMenu(n.id, e.clientX, e.clientY); }}
           onPointerDown={(e) => { if (edit !== n.id && !moving) startLongPress(e, n.id); }} onPointerMove={moveLongPress} onPointerUp={endLongPress} onPointerCancel={endLongPress}>
           {edit === n.id ? (
-            <input autoFocus defaultValue={n.name} className="flex-1 min-w-0 my-1 px-2 py-1 rounded bg-white text-slate-900 text-sm outline-none ring-2 ring-blue-400"
+            <input autoFocus defaultValue={n.name} enterKeyHint="done" autoCapitalize="sentences" className="xnts-rename flex-1 min-w-0 my-1 px-2 py-1 rounded bg-white text-slate-900 text-sm outline-none ring-2 ring-blue-400"
               onFocus={(e) => e.target.select()} onBlur={(e) => commit(n.id, e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} />
           ) : (
             <button className="flex-1 min-w-0 text-left py-2 text-sm" onClick={() => { if (consumeLongPress()) return; if (flat) { reveal(n.id); setQ(""); } open(n); }}>

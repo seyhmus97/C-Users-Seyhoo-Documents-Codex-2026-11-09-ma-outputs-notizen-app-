@@ -1203,14 +1203,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       });
     };
     sc.addEventListener("wheel", wheel, { passive: false });
-    // iPad: Die Systemfunktion „Scribble“ (Handschrift in Textfelder) schluckt sonst einen Teil der Apple-Pencil-Striche –
-    // es kommen keine oder abgebrochene Pointer-Events an und man muss mehrmals ansetzen. Nur für den Stift (touchType "stylus"):
-    // touchmove abfangen; Finger und Antippen bleiben unberührt.
-    const stylusMove = (e: TouchEvent) => {
-      for (let i = 0; i < e.touches.length; i++) if ((e.touches[i] as Touch & { touchType?: string }).touchType === "stylus") { if (e.cancelable) e.preventDefault(); return; }
-    };
-    sc.addEventListener("touchmove", stylusMove, { passive: false });
-    return () => { sc.removeEventListener("wheel", wheel); sc.removeEventListener("touchmove", stylusMove); cancelAnimationFrame(frame); };
+    // iPad: Stift-Striche gegen „Scribble“ schützen – siehe Touch-Behandlung für iPad weiter unten
+    return () => { sc.removeEventListener("wheel", wheel); cancelAnimationFrame(frame); };
   }, [setZoom]);
 
   /* ───── Zeichenebene (nur sichtbarer Ausschnitt) ───── */
@@ -1774,9 +1768,61 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     else if (g.mode === "pinch") { stopGestureFrame(); commitLiveView(); g.mode = "blocked"; g.pinch = undefined; } // ein Finger bleibt liegen: nicht plötzlich losscrollen
   };
 
+  /* ───── iPad/iPhone: Finger wie in nativen Apps ─────
+     Ein Finger: Das System scrollt selbst (mit Schwung und ohne Verzögerung) – XNTS greift nicht ein.
+     Zwei Finger: über Touch-Ereignisse verschieben + zoomen (gleiche Rechnung wie oben, GPU-Vorschau, Übernahme beim Loslassen).
+     Apple Pencil: Systemscrollen und „Scribble“ für den Stift abschalten, damit jeder Strich ankommt. */
+  const iosGesture = useRef({ beginPinch, applyPinch, commitLiveView, stopGestureFrame });
+  iosGesture.current = { beginPinch, applyPinch, commitLiveView, stopGestureFrame };
+  useEffect(() => {
+    if (!IS_IOS) return;
+    const sc = scRef.current;
+    if (!sc) return;
+    const stylus = (t: Touch) => (t as Touch & { touchType?: string }).touchType === "stylus";
+    const editable = (el: EventTarget | null) => el instanceof HTMLElement && !!el.closest("input, textarea, select, button, a, [contenteditable='true']");
+    const fingers = (list: TouchList) => { const out: Touch[] = []; for (let i = 0; i < list.length; i++) if (!stylus(list[i])) out.push(list[i]); return out; };
+    const setPts = (f: Touch[]) => {
+      touches.current.clear();
+      for (const t of f.slice(0, 2)) touches.current.set(t.identifier, { x: t.clientX, y: t.clientY, sx: t.clientX, sy: t.clientY });
+    };
+    const endPinch = () => {
+      const g = gesture.current;
+      if (g.mode !== "pinch") return;
+      iosGesture.current.stopGestureFrame(); iosGesture.current.commitLiveView();
+      g.mode = "idle"; g.pinch = undefined; touches.current.clear();
+    };
+    const start = (e: TouchEvent) => {
+      for (let i = 0; i < e.changedTouches.length; i++) if (stylus(e.changedTouches[i])) { if (!editable(e.target) && e.cancelable) e.preventDefault(); return; }
+      if (penActive.current) { if (e.cancelable) e.preventDefault(); return; } // Handballen beim Schreiben: nicht scrollen
+      const f = fingers(e.touches);
+      if (f.length >= 2 && !editable(e.target)) {
+        if (e.cancelable) e.preventDefault();
+        if (gesture.current.mode !== "pinch") { setPts(f); gesture.current = { mode: "pending", t0: performance.now(), scrollLeft: sc.scrollLeft, scrollTop: sc.scrollTop, zoom: zoomRef.current }; iosGesture.current.beginPinch(); }
+      }
+    };
+    const move = (e: TouchEvent) => {
+      for (let i = 0; i < e.touches.length; i++) if (stylus(e.touches[i])) { if (e.cancelable) e.preventDefault(); return; }
+      if (gesture.current.mode !== "pinch") return;
+      if (e.cancelable) e.preventDefault();
+      for (const t of fingers(e.touches)) { const p = touches.current.get(t.identifier); if (p) { p.x = t.clientX; p.y = t.clientY; } }
+      if (!gestureRaf.current) gestureRaf.current = requestAnimationFrame(() => iosGesture.current.applyPinch());
+    };
+    const end = (e: TouchEvent) => { if (fingers(e.touches).length < 2) endPinch(); };
+    const noPageZoom = (e: Event) => e.preventDefault(); // Safari-eigenes Seitenzoomen aus – XNTS zoomt selbst
+    sc.addEventListener("touchstart", start, { passive: false });
+    sc.addEventListener("touchmove", move, { passive: false });
+    sc.addEventListener("touchend", end); sc.addEventListener("touchcancel", end);
+    sc.addEventListener("gesturestart", noPageZoom); sc.addEventListener("gesturechange", noPageZoom);
+    return () => {
+      sc.removeEventListener("touchstart", start); sc.removeEventListener("touchmove", move);
+      sc.removeEventListener("touchend", end); sc.removeEventListener("touchcancel", end);
+      sc.removeEventListener("gesturestart", noPageZoom); sc.removeEventListener("gesturechange", noPageZoom);
+    };
+  }, []);
+
   /* ───── Pointer-Events: Stift/Maus zeichnen, Finger navigieren ───── */
   const onDown = (e: React.PointerEvent) => {
-    if (e.pointerType === "touch") { touchDown(e); return; }
+    if (e.pointerType === "touch") { if (!IS_IOS) touchDown(e); return; } // iPad: Finger laufen über das System bzw. die Touch-Ereignisse oben
     if (e.pointerType === "pen") { // Stift setzt auf: laufende Finger-Gesten abbrechen (und zurücknehmen, falls der Ballen kurz vorher gescrollt hat)
       endTouches();
       penActive.current = true;
@@ -1828,7 +1874,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     schedule();
   };
   const onMove = (e: React.PointerEvent) => {
-    if (e.pointerType === "touch") { touchMove(e); return; }
+    if (e.pointerType === "touch") { if (!IS_IOS) touchMove(e); return; }
     if (viewPan.current) {
       const v = viewPan.current, sc = scRef.current!;
       if (v.id === e.pointerId) { sc.scrollLeft -= e.clientX - v.x; sc.scrollTop -= e.clientY - v.y; v.x = e.clientX; v.y = e.clientY; }
@@ -1912,7 +1958,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     schedule();
   };
   const onUp = (e: React.PointerEvent) => {
-    if (e.pointerType === "touch") { touchUp(e); return; }
+    if (e.pointerType === "touch") { if (!IS_IOS) touchUp(e); return; }
     if (viewPan.current) { if (viewPan.current.id === e.pointerId) viewPan.current = null; return; }
     cancelSmartHold();
     if (!gestureOn.current) return; // z. B. rechte Maustaste: es lief keine Geste
@@ -3068,7 +3114,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           <span><strong>Löschmodus aktiv:</strong> ✕ an einer PDF-Seite tippen. Rückgängig mit Strg+Z.</span>
           <button type="button" onClick={togglePdfDeleteMode}>Beenden</button>
         </div>}
-        <div ref={scRef} className="xnts-canvas-scroll flex-1 min-w-0 overflow-auto relative" style={{ touchAction: "none", cursor: readOnly ? "grab" : tool === "lasso" ? "crosshair" : tool === "eraser" ? "none" : tool === "text" ? "text" : "default" }}
+        <div ref={scRef} className="xnts-canvas-scroll flex-1 min-w-0 overflow-auto relative" style={{ touchAction: IS_IOS ? "pan-x pan-y" : "none", WebkitOverflowScrolling: "touch", cursor: readOnly ? "grab" : tool === "lasso" ? "crosshair" : tool === "eraser" ? "none" : tool === "text" ? "text" : "default" }}
           onPointerDownCapture={() => { if (selImg) setSelImg(null); }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
           onContextMenu={(e) => e.preventDefault() /* Stift-Seitentaste und „Gedrückt halten“ unter Windows öffnen sonst das Kontextmenü und brechen den Strich ab */}
           onDoubleClick={(e) => {
