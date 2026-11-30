@@ -1858,8 +1858,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     // Finger = alles außer Stift und als Handballen markierte Kontakte
     const fingers = (list: TouchList) => { const out: Touch[] = []; for (let i = 0; i < list.length; i++) if (!stylus(list[i]) && !iosBlocked.current.has(list[i].identifier)) out.push(list[i]); return out; };
     const contacts = (list: TouchList) => { let n = 0; for (let i = 0; i < list.length; i++) if (!stylus(list[i])) n++; return n; };
-    // Große Auflagefläche = Handballen (iPadOS meldet den Radius in CSS-px; ein Finger liegt meist bei 15–30 px)
-    const bigContact = (t: Touch) => 2 * Math.max(t.radiusX || 0, t.radiusY || 0) > PALM_MAX * PALM_SCALE * 1.3;
+    // Bewusst KEINE Erkennung über die Auflagefläche: ein Daumen meldet auf dem iPad eine ähnlich große Fläche wie ein
+    // Handballen und konnte dann weder scrollen noch zoomen. Handballen werden über die Stiftzeit erkannt (siehe start).
     const setPts = (f: Touch[]) => {
       touches.current.clear();
       for (const t of f.slice(0, 2)) touches.current.set(t.identifier, { x: t.clientX, y: t.clientY, sx: t.clientX, sy: t.clientY });
@@ -1873,13 +1873,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const start = (e: TouchEvent) => {
       for (let i = 0; i < e.changedTouches.length; i++) if (stylus(e.changedTouches[i])) { if (!editable(e.target) && e.cancelable) e.preventDefault(); return; }
       iosFingers.current = contacts(e.touches);
-      // Handballen: während der Stift schreibt, kurz danach (Pause zwischen Buchstaben) oder mit großer Auflagefläche.
+      // Handballen: Kontakte, die aufsetzen, während der Stift schreibt oder kurz danach (Pause zwischen Buchstaben).
       // preventDefault beim Aufsetzen sperrt diesen Kontakt für Scrollen, Zoomen und Systemgesten bis zum Abheben.
       const guard = penActive.current || performance.now() < penGuardUntil.current;
       let palm = false;
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
-        if (!stylus(t) && (guard || bigContact(t))) { iosBlocked.current.add(t.identifier); palm = true; }
+        if (!stylus(t) && guard) { iosBlocked.current.add(t.identifier); palm = true; }
       }
       if (palm) {
         if (e.cancelable) e.preventDefault();
