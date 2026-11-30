@@ -607,6 +607,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const [tpl, setTplState] = useState<Tpl>("blank");
   const [color, setColor] = useState(COLORS[0]);
   const [size, setSize] = useState(2.5);
+  // Schriftgröße für neue Textfelder: eigene Einstellung (nicht mehr an die Stiftgröße gekoppelt), bleibt gespeichert, bis man sie ändert
+  const [textSize, setTextSize] = useState(() => { try { const v = Number(localStorage.getItem("xnts-text-size")); return v >= 8 && v <= 96 ? v : 18; } catch { return 18; } });
+  useEffect(() => { try { localStorage.setItem("xnts-text-size", String(textSize)); } catch { /* gilt dann nur für diese Sitzung */ } }, [textSize]);
   const [penProfiles, setPenProfiles] = useState<PenProfile[]>(readPenProfiles);
   const [activePenId, setActivePenId] = useState("ballpoint");
   const [customColors, setCustomColors] = useState<string[]>(() => {
@@ -1857,7 +1860,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     } else if (useTool === "text") {
       const b = blockAt(d.y), id = uid();
       textBefore.current = snap(); creating.current = true; focusId.current = id;
-      textFields.current = [...textFields.current, { id, blockId: b.id, text: "", x: d.x, y: d.y - topsRef.current[b.id], width: Math.max(80, Math.min(260, PAGE_W - d.x - 8)), height: 28, fontSize: Math.round(10 + size * 3), color }];
+      textFields.current = [...textFields.current, { id, blockId: b.id, text: "", x: d.x, y: d.y - topsRef.current[b.id], width: Math.max(80, Math.min(260, PAGE_W - d.x - 8)), height: 28, fontSize: textSize, color }];
       bump();
     } else if (useTool === "shape" || useTool === "line") { shapeA.current = d; buildShape(d); }
     else if (useTool === "eraser") { erase(d); eraseLast.current = d; }
@@ -2883,11 +2886,32 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       </div>
       <button type="button" className="xnts-ctx__btn" aria-pressed={angleSnap} onClick={() => setAngleSnap(!angleSnap)} title="Linien beim Zeichnen auf 15°-Schritte einrasten. Ohne Raster ist jeder Winkel möglich; Umschalttaste rastet vorübergehend ein.">15°-Raster</button>
     </>;
-    if (tool === "text") return <>
-      <span className="xnts-ctx__hint">Auf die Seite tippen, um ein Textfeld zu setzen</span>
-      <CtxSep />
-      {colorSlotsUi}
-    </>;
+    if (tool === "text") {
+      // Neue Größe gilt ab sofort für neue Textfelder – und für das Textfeld, in dem gerade geschrieben wird
+      const pickTextSize = (v: number) => {
+        setTextSize(v);
+        const el = document.activeElement, id = el instanceof HTMLTextAreaElement && el.id.startsWith("tf-") ? el.id.slice(3) : null;
+        const tf = id ? textFields.current.find((t) => t.id === id) : null;
+        if (tf && tf.fontSize !== v) { pushHist(snap()); textFields.current = textFields.current.map((t) => (t.id === tf.id ? { ...t, fontSize: v } : t)); bump(); }
+      };
+      return <>
+        <span className="xnts-ctx__hint">Auf die Seite tippen, um ein Textfeld zu setzen</span>
+        <CtxSep />
+        <div className="xnts-ctx__group" role="group" aria-label="Schriftgröße">
+          {([["klein", 14], ["mittel", 18], ["groß", 26]] as const).map(([l, v]) => (
+            <button key={l} type="button" className="xnts-ctx__size" aria-pressed={textSize === v} title={`Schriftgröße ${l} (${v} px)`} aria-label={`Schriftgröße ${l}`}
+              onPointerDown={(e) => e.preventDefault() /* Fokus im Textfeld behalten */} onClick={() => pickTextSize(v)}>
+              <span style={{ fontSize: Math.round(v * 0.75), fontWeight: 700, lineHeight: 1 }}>A</span>
+            </button>))}
+          <label className="xnts-ctx__slider" title="Schriftgröße frei einstellen">
+            <input type="range" min={10} max={48} step={1} value={textSize} onChange={(e) => pickTextSize(+e.target.value)} aria-label="Schriftgröße frei einstellen" />
+            <span>{textSize} px</span>
+          </label>
+        </div>
+        <CtxSep />
+        {colorSlotsUi}
+      </>;
+    }
     return null;
   };
   const pickTool = (t: Tool) => {
