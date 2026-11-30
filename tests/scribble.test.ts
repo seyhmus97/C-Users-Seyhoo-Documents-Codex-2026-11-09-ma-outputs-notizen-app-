@@ -45,3 +45,23 @@ test("nur Überdecktes wird gelöscht", () => {
   assert.ok(scribbleCoversRect(info, { x0: 20, y0: 25, x1: 70, y1: 50 }), "Textfeld unter dem Knäuel");
   assert.ok(!scribbleCoversRect(info, { x0: 200, y0: 25, x1: 400, y1: 50 }), "Textfeld daneben");
 });
+
+/* Kurzes, schnelles Kritzeln wie in GoodNotes: runde Umkehrpunkte, dicht abgetastet (Apple Pencil, 240 Punkte/s) */
+const quick = (strokes: number, w: number, h: number, angle = 0) => {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return jitter(sample((t) => { const u = (1 - Math.cos(t * strokes * Math.PI)) / 2, x = u * w, y = t * h; return { x: 50 + x * c - y * s, y: 50 + x * s + y * c }; }, Math.round((strokes * w) / 1.5)), 0.6);
+};
+test("schon vier bis fünf schnelle Hin- und Herzüge löschen", () => {
+  assert.ok(scribbleInfo(quick(4, 60, 15)), "4 Züge über einem Wort");
+  assert.ok(scribbleInfo(quick(4, 80, 10)), "4 flache Züge");
+  assert.ok(scribbleInfo(quick(5, 40, 25)), "5 Züge über einem hohen Wort");
+  assert.ok(scribbleInfo(quick(5, 60, 15, 0.7)), "schräg gekritzelt");
+  assert.ok(scribbleInfo(quick(5, 30, 8).map((p) => ({ x: p.x / 2, y: p.y / 2 })), 0.5), "gezoomt (200 %)");
+});
+test("Buchstaben mit Zacken und Wellenlinien bleiben stehen", () => {
+  const poly = (P: number[][], n: number) => sample((t) => { const k = t * (P.length - 1), i = Math.min(Math.floor(k), P.length - 2), fr = k - i; return { x: P[i][0] + (P[i + 1][0] - P[i][0]) * fr, y: P[i][1] + (P[i + 1][1] - P[i][1]) * fr }; }, n);
+  assert.equal(scribbleInfo(poly([[0, 0], [10, 30], [20, 0], [30, 30], [40, 0]], 300)), null, "W");
+  assert.equal(scribbleInfo(poly([[0, 0], [30, 0], [0, 30], [30, 30]], 300)), null, "Z");
+  assert.equal(scribbleInfo(poly([[0, 30], [0, 0], [20, 30], [20, 0], [40, 30], [40, 0]], 400)), null, "NN");
+  assert.equal(scribbleInfo(sample((t) => ({ x: 10 + t * 150, y: 30 + 8 * Math.sin(t * Math.PI * 10) }), 500)), null, "Wellenlinie");
+});

@@ -1847,8 +1847,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
      Ein Finger: Das System scrollt selbst (mit Schwung und ohne Verzögerung) – XNTS greift nicht ein.
      Zwei Finger: über Touch-Ereignisse verschieben + zoomen (gleiche Rechnung wie oben, GPU-Vorschau, Übernahme beim Loslassen).
      Apple Pencil: Systemscrollen und „Scribble“ für den Stift abschalten, damit jeder Strich ankommt. */
-  const iosGesture = useRef({ beginPinch, applyPinch, commitLiveView, stopGestureFrame, releaseScrollLock });
-  iosGesture.current = { beginPinch, applyPinch, commitLiveView, stopGestureFrame, releaseScrollLock };
+  const iosGesture = useRef({ beginPinch, applyPinch, commitLiveView, stopGestureFrame, releaseScrollLock, setScrollLock });
+  iosGesture.current = { beginPinch, applyPinch, commitLiveView, stopGestureFrame, releaseScrollLock, setScrollLock };
   useEffect(() => {
     if (!IS_IOS) return;
     const sc = scRef.current;
@@ -1890,7 +1890,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       if (f.length === 1 && e.touches.length === 1) iosFingerStart.current = { t: performance.now(), left: sc.scrollLeft, top: sc.scrollTop };
       if (f.length >= 2 && !editable(e.target)) {
         if (e.cancelable) e.preventDefault();
-        if (gesture.current.mode !== "pinch") { setPts(f); gesture.current = { mode: "pending", t0: performance.now(), scrollLeft: sc.scrollLeft, scrollTop: sc.scrollTop, zoom: zoomRef.current }; iosGesture.current.beginPinch(); }
+        if (gesture.current.mode !== "pinch") {
+          // Der erste Finger hat oft schon das System-Scrollen (mit Schwung) gestartet. Läuft es weiter, setzt iOS nach dem
+          // Loslassen seine alte Scrollposition der ALTEN Zoomstufe durch – die Notiz sprang 1–2 Seiten nach oben (Reinzoomen)
+          // bzw. unten (Rauszoomen). Darum System-Scrollen bis zum Abheben aller Finger sperren; XNTS verschiebt selbst.
+          iosGesture.current.setScrollLock(true);
+          setPts(f); gesture.current = { mode: "pending", t0: performance.now(), scrollLeft: sc.scrollLeft, scrollTop: sc.scrollTop, zoom: zoomRef.current }; iosGesture.current.beginPinch();
+        }
       }
     };
     const move = (e: TouchEvent) => {

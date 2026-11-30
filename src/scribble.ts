@@ -34,20 +34,47 @@ export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
   const overdraw = length / (seen.size * cell);
   const fill = (seen.size * cell * cell) / ((w + cell) * (h + cell));
 
-  // Klassischer Zickzack (wie bisher), aber auf den ungeglätteten Punkten
+  // Zickzack: Umkehrpunkte auf einem gleichmäßig neu abgetasteten Pfad zählen. Früher wurden die Winkel zwischen
+  // direkt aufeinanderfolgenden Messpunkten geprüft – der Apple Pencil liefert aber 240 Punkte/s, eine Umkehr verteilt sich
+  // auf viele winzige Teilstücke mit flachem Winkel und zählte oft nicht. Man musste deshalb sehr lange kritzeln.
+  const step = Math.max(2.5 * unit, diag / 28);
+  const rs: P[] = [pts[0]];
+  let carry = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], seg = Math.hypot(b.x - a.x, b.y - a.y);
+    let d = step - carry;
+    while (d <= seg) { rs.push({ x: a.x + ((b.x - a.x) * d) / seg, y: a.y + ((b.y - a.y) * d) / seg }); d += step; }
+    carry = seg - (d - step);
+  }
+  rs.push(pts[pts.length - 1]);
   let sharp = 0, alternating = 0, prevSign = 0;
-  for (let i = 2; i < pts.length; i++) {
-    const ax = pts[i - 1].x - pts[i - 2].x, ay = pts[i - 1].y - pts[i - 2].y, bx = pts[i].x - pts[i - 1].x, by = pts[i].y - pts[i - 1].y;
+  for (let i = 2; i < rs.length; i++) {
+    // Richtung über zwei Schritte → eine runde, schnelle Umkehr zählt genauso wie eine spitze
+    const p0 = rs[Math.max(0, i - 3)], p1 = rs[i - 1], p2 = rs[Math.min(rs.length - 1, i + 1)];
+    const ax = p1.x - p0.x, ay = p1.y - p0.y, bx = p2.x - p1.x, by = p2.y - p1.y;
     const al = Math.hypot(ax, ay), bl = Math.hypot(bx, by);
-    if (al < 1.5 * unit || bl < 1.5 * unit) continue;
-    if ((ax * bx + ay * by) / (al * bl) < 0.2) {
+    if (al < step || bl < step) continue;
+    if ((ax * bx + ay * by) / (al * bl) < -0.3) { // mehr als ~107° gewendet
       sharp++;
       const s = Math.sign(ax * by - ay * bx);
       if (s && prevSign && s !== prevSign) alternating++;
       if (s) prevSign = s;
+      i += 2; // dieselbe Umkehr nicht mehrfach zählen
     }
   }
-  const zigzag = length / diag > 3.8 && sharp >= 6 && alternating >= 3 && overdraw >= 1.35;
+  // Abstand der Züge zueinander: Ausdehnung quer zur Hauptrichtung (Hauptachse der Punktwolke) je Umkehr.
+  // Kritzel liegen dicht (wenige Pixel), eine bewusste Schraffur hat weitere Abstände und bleibt stehen.
+  let mx = 0, my = 0;
+  for (const p of rs) { mx += p.x; my += p.y; }
+  mx /= rs.length; my /= rs.length;
+  let sxx = 0, sxy = 0, syy = 0;
+  for (const p of rs) { const dx = p.x - mx, dy = p.y - my; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
+  const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy), nx = -Math.sin(ang), ny = Math.cos(ang);
+  let q0 = Infinity, q1 = -Infinity;
+  for (const p of rs) { const q = (p.x - mx) * nx + (p.y - my) * ny; if (q < q0) q0 = q; if (q > q1) q1 = q; }
+  const spacing = (q1 - q0) / Math.max(1, sharp);
+  // Ab vier Hin- und Herzügen (drei Umkehrpunkte) über derselben Stelle – wie in GoodNotes
+  const zigzag = length / diag > 2.6 && sharp >= 3 && alternating >= 2 && spacing <= 7.5 * unit;
   const knot = overdraw >= 1.9 && fill >= 0.22 && length / diag >= 4;
   return zigzag || knot ? { bounds: { x0, y0, x1, y1 }, overdraw, fill, zigzag } : null;
 }
