@@ -310,7 +310,11 @@ const TOUCH_SLOP = 3;      // Fingerbewegung startet fast sofort das Verschieben
 const PINCH_LOCK = 0.04;   // Zwei-Finger-Geste: erst ab 4 % Abstandsänderung zoomen, darunter nur verschieben
 const A4_H = 1123;         // A4-Höhe bei Seitenbreite 794 px (identisch mit den Seiten des PDF-Exports)
 // k > 1: großzügiger, z. B. für den zweiten Finger einer Zoomgeste (Daumen melden oft größere Kontaktflächen)
-const isPalm = (e: PointerEvent, k = 1): boolean => e.pointerType === "touch" && (Math.max(e.width, e.height) > PALM_MAX * k || e.width * e.height > PALM_AREA * k * k); // Stift/Maus: immer false
+// iPad/iPhone (Safari/WebKit) melden die Kontaktfläche eines normalen Fingers deutlich größer (oft 40–50 px statt ~10–20 px
+// unter Windows). Mit den Windows-Schwellen galt dort JEDER Finger als Handballen – Verschieben und Zoomen gingen gar nicht.
+const IS_IOS = typeof navigator !== "undefined" && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+const PALM_SCALE = IS_IOS ? 3 : 1;
+const isPalm = (e: PointerEvent, k = 1): boolean => e.pointerType === "touch" && (Math.max(e.width, e.height) > PALM_MAX * k * PALM_SCALE || e.width * e.height > PALM_AREA * (k * PALM_SCALE) ** 2); // Stift/Maus: immer false
 type TouchPt = { x: number; y: number; sx: number; sy: number };
 type TouchGesture = {
   mode: "idle" | "pending" | "pan" | "pinch" | "blocked";
@@ -1199,7 +1203,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       });
     };
     sc.addEventListener("wheel", wheel, { passive: false });
-    return () => { sc.removeEventListener("wheel", wheel); cancelAnimationFrame(frame); };
+    // iPad: Die Systemfunktion „Scribble“ (Handschrift in Textfelder) schluckt sonst einen Teil der Apple-Pencil-Striche –
+    // es kommen keine oder abgebrochene Pointer-Events an und man muss mehrmals ansetzen. Nur für den Stift (touchType "stylus"):
+    // touchmove abfangen; Finger und Antippen bleiben unberührt.
+    const stylusMove = (e: TouchEvent) => {
+      for (let i = 0; i < e.touches.length; i++) if ((e.touches[i] as Touch & { touchType?: string }).touchType === "stylus") { if (e.cancelable) e.preventDefault(); return; }
+    };
+    sc.addEventListener("touchmove", stylusMove, { passive: false });
+    return () => { sc.removeEventListener("wheel", wheel); sc.removeEventListener("touchmove", stylusMove); cancelAnimationFrame(frame); };
   }, [setZoom]);
 
   /* ───── Zeichenebene (nur sichtbarer Ausschnitt) ───── */
