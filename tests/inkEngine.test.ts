@@ -2,7 +2,7 @@
 // Ausführen: pnpm test
 import test from "node:test";
 import assert from "node:assert/strict";
-import { adjustPressure, fountainTaper, inkWidth, pencilLook, recognizePolyline, smoothInk, stabilize, trimHoldTail, type InkPoint } from "../src/inkEngine.ts";
+import { adjustPressure, createInkFilter, filterInk, fountainTaper, inkWidth, pencilLook, recognizePolyline, smoothInk, smoothStroke, stabilize, trimHoldTail, type InkPoint } from "../src/inkEngine.ts";
 
 /** Kleiner, wiederholbarer Zufallsgenerator – gleiche Eingabe bei jedem Lauf. */
 const rng = (seed: number) => () => ((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5;
@@ -243,4 +243,76 @@ test("recognizePolyline mit Optionen: kleiner Zickzack (mm/ww), große Z/N und s
   assert.equal(recognizePolyline(walk([[0, 0], [120, 0], [0, 120], [120, 120]], 4, 1.5, 3), opt), null); // großes Z (Diagonale)
   assert.equal(recognizePolyline(walk([[0, 120], [0, 0], [120, 120], [120, 0]], 4, 1.5, 3), opt), null); // großes N
   assert.equal(recognizePolyline(walk([[0, 0], [150, 150], [300, 90]], 4, 2, 8), opt), null); // schräge Leitung
+});
+
+/* ───────── Geschwindigkeitsabhängiger Eingabefilter ───────── */
+/** Simuliert einen Stift mit 240 Hz: waagerechte Linie (y = 100) mit Geschwindigkeit `speed` (px/s),
+ *  Wackeln mit `wobbleHz` (Hand/Schutzfolie) und etwas Messrauschen `jitter`. */
+const penLine = (speed: number, jitter: number, seconds: number, wobbleHz = 8, seed = 3) => {
+  const r = rng(seed), out: { x: number; y: number; t: number }[] = [];
+  for (let i = 0; i <= seconds * 240; i++) { const t = (i / 240) * 1000; out.push({ x: (speed * t) / 1000, y: 100 + (jitter ? 1.5 * Math.sin(2 * Math.PI * wobbleHz * t / 1000) : 0) + r() * jitter * 0.4, t }); }
+  return out;
+};
+const run = (pts: { x: number; y: number; t: number }[], strength: number) => { const f = createInkFilter(); return pts.map((p) => filterInk(f, p.x, p.y, p.t, strength)); };
+const yWobble = (pts: { y: number }[]) => { const ys = pts.slice(40); return Math.sqrt(ys.reduce((a, p) => a + (p.y - 100) ** 2, 0) / ys.length); };
+
+test("filterInk: erster Punkt exakt, Stärke 0 folgt dem Stift unverändert", () => {
+  const f = createInkFilter();
+  assert.deepEqual(filterInk(f, 5, 7, 0, 0.5), { x: 5, y: 7 });
+  const raw = penLine(60, 3, 0.5);
+  run(raw, 0).forEach((p, i) => { assert.equal(p.x, raw[i].x); assert.equal(p.y, raw[i].y); });
+});
+
+test("filterInk: langsame, zittrige Linie wird deutlich ruhiger (gegen Wackeln auf Schutzfolie)", () => {
+  const raw = penLine(40, 1.5, 2);
+  assert.ok(yWobble(run(raw, 0.5)) < yWobble(raw) * 0.6, "Wackeln wird um mehr als 40 % reduziert");
+  assert.ok(yWobble(run(penLine(40, 1.5, 2, 15), 0.5)) < yWobble(penLine(40, 1.5, 2, 15)) * 0.4, "feines Zittern um mehr als 60 %");
+  assert.ok(yWobble(run(raw, 1)) < yWobble(run(raw, 0.5)), "höhere Stärke = ruhiger");
+});
+
+test("filterInk: schnelle Handschrift folgt dem Stift mit wenig Verzug", () => {
+  const raw = penLine(800, 0, 0.3), out = run(raw, 0.5), last = out[out.length - 1], end = raw[raw.length - 1];
+  assert.ok(end.x - last.x < 8, `Verzug ${(end.x - last.x).toFixed(1)} px`);
+});
+
+test("filterInk: ein Tipp (zwei Punkte am selben Ort) bleibt an seiner Stelle", () => {
+  const f = createInkFilter(); filterInk(f, 10, 10, 0, 1);
+  assert.deepEqual(filterInk(f, 10, 10, 0, 1), { x: 10, y: 10 });
+});
+
+/* ───────── Glättung nach Strichlänge (live und gespeichert identisch) ───────── */
+test("smoothStroke: Stärke 0 und sehr kurze Striche bleiben unverändert, Start/Ende exakt", () => {
+  const pts = walk([[0, 0], [100, 0]], 1, 1);
+  assert.equal(smoothStroke(pts, 0), pts);
+  const tiny = pts.slice(0, 3);
+  assert.equal(smoothStroke(tiny, 1), tiny);
+  const out = smoothStroke(pts, 0.5);
+  assert.equal(out.length, pts.length);
+  assert.deepEqual(out[0], pts[0]);
+  assert.deepEqual(out[out.length - 1], pts[pts.length - 1]);
+});
+
+test("smoothStroke: glättet auch langsame Linien mit dicht liegenden Punkten (dort wirkte die alte Glättung kaum)", () => {
+  const dense = walk([[0, 0], [300, 0]], 0.8, 1.6, 11); // langsame Linie: alle 0,8 px ein Punkt
+  const wob = (q: InkPoint[]) => Math.sqrt(q.slice(10, -10).reduce((a, p) => a + p.y * p.y, 0) / (q.length - 20));
+  assert.ok(wob(smoothStroke(dense, 0.5)) < wob(dense) * 0.45, `${wob(smoothStroke(dense, 0.5))} vs. ${wob(dense)}`);
+  assert.ok(wob(smoothStroke(dense, 0.5)) < wob(smoothInk(dense, 0.5)), "deutlich besser als die alte Nachglättung");
+  assert.ok(wob(smoothStroke(dense, 1)) < wob(smoothStroke(dense, 0.5)), "stärkere Stufe = ruhiger");
+});
+
+test("smoothStroke: Ecken bleiben scharf, Druck wird geglättet (keine flatternde Breite)", () => {
+  const pts = walk([[0, 0], [120, 0], [120, 120]], 1, 0).map((q, i) => ({ ...q, p: i % 2 ? 0.3 : 0.7 }));
+  const cornerIdx = pts.findIndex((q) => q.x === 120 && q.y === 0);
+  const out = smoothStroke(pts, 1);
+  assert.deepEqual(out[cornerIdx], pts[cornerIdx]);
+  assert.ok(Math.abs(out[cornerIdx - 10].y) < 1e-9 && Math.abs(out[cornerIdx + 10].x - 120) < 1e-9, "Schenkel bleiben gerade");
+  const mid = out.slice(20, cornerIdx - 20).map((q) => q.p);
+  assert.ok(Math.max(...mid) - Math.min(...mid) < 0.1, "Druckwechsel geglättet");
+});
+
+test("smoothStroke: Handschrift wird nicht verformt (Verschiebung bleibt klein)", () => {
+  const curve = Array.from({ length: 200 }, (_, i) => pt(i * 0.6, Math.sin(i / 20) * 15));
+  const out = smoothStroke(curve, 1);
+  let maxShift = 0; out.forEach((q, i) => (maxShift = Math.max(maxShift, Math.hypot(q.x - curve[i].x, q.y - curve[i].y))));
+  assert.ok(maxShift < 0.6, `Verschiebung ${maxShift}`);
 });

@@ -22,7 +22,7 @@ import { analyzeCircuitStrokes, type CircuitAnalysis } from "./circuitRecognitio
 import { junctionPoints, recognizeSymbols, type SymbolInput } from "./circuitSymbols";
 import type { PenKind } from "./penTypes";
 import { extendCollinearLine, lineAngleDegrees, snapRadians, snapToAngle, straightLineSpan } from "./lineGeometry";
-import { adjustPressure, fountainTaper, inkWidth, pencilLook, recognizePolyline, smoothInk, stabilize, trimHoldTail, type PolylineOptions } from "./inkEngine";
+import { adjustPressure, createInkFilter, filterInk, fountainTaper, inkWidth, pencilLook, recognizePolyline, smoothStroke, trimHoldTail, type PolylineOptions } from "./inkEngine";
 import { straightenWire, tidyCircuit, type TidyItem } from "./circuitTidy";
 import { scribbleCovers, scribbleCoversRect, scribbleInfo, shouldAttemptScribbleErase } from "./scribble";
 
@@ -306,6 +306,9 @@ const MIN_DIST = 0.8;      // Punkte näher als 0,8 Bildschirm-px werden verworf
 const PALM_MAX = 25;       // Touch-Kontaktfläche (CSS-px), ab der ein Finger als Handballen gilt
 const PALM_AREA = 380;     // … oder Kontaktfläche Breite×Höhe (manche Treiber melden flache, breite Ballen)
 const PALM_REVERT_MS = 180;// nur eine direkt folgende Stiftberührung nimmt versehentliches Ballen-Scrollen zurück
+const PEN_GUARD_MS = 350;  // so lange nach dem Abheben des Stifts gelten neue Fingerkontakte als Handballen (Pause zwischen Buchstaben)
+const IOS_PALM_REVERT_MS = 400; // iPad: Ballen landet meist kurz VOR dem Stift – so frisches Ballen-Scrollen wird zurückgenommen
+const INK_OVERSCAN_X = 96, INK_OVERSCAN_Y = 360; // Zeichenebene ragt über den sichtbaren Ausschnitt hinaus (CSS-px), siehe draw()
 const TOUCH_SLOP = 3;      // Fingerbewegung startet fast sofort das Verschieben
 const PINCH_LOCK = 0.04;   // Zwei-Finger-Geste: erst ab 4 % Abstandsänderung zoomen, darunter nur verschieben
 const A4_H = 1123;         // A4-Höhe bei Seitenbreite 794 px (identisch mit den Seiten des PDF-Exports)
@@ -739,6 +742,18 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const focusId = useRef<string | null>(null);
   const xf = useRef<(XF & { mode: "scale" | "rotate"; d0: number; a0: number }) | null>(null);
   const penActive = useRef(false);
+  const penGuardUntil = useRef(0);                 // bis wann Fingerkontakte nach dem Schreiben ignoriert werden
+  const penPointer = useRef<number | null>(null);  // pointerId des laufenden Zeichenzugs
+  const inkFilter = useRef(createInkFilter());     // geschwindigkeitsabhängige Glättung des laufenden Strichs
+  const predicted = useRef<Pt[] | null>(null);     // vorhergesagte Stiftpunkte (nur Anzeige, nie gespeichert)
+  // Zwischenspeicher der fertigen Striche, solange ein Strich gezeichnet wird: pro Bild wird nur noch der neue Strich gemalt
+  const inkCache = useRef<{ canvas: HTMLCanvasElement | null; key: string; strokes: Stroke[] | null; blocks: Block[] | null }>({ canvas: null, key: "", strokes: null, blocks: null });
+  const inkOrigin = useRef({ left: 0, top: 0 }); // Lage der Zeichenebene im Bildlaufinhalt
+  // iPad: Fingerkontakte, die als Handballen gelten (Touch-identifier) – sie scrollen und zoomen nie
+  const iosBlocked = useRef(new Set<number>());
+  const iosFingers = useRef(0);                    // aufliegende Finger/Ballen (ohne Stift)
+  const iosFingerStart = useRef<{ t: number; left: number; top: number } | null>(null); // erster Fingerkontakt: Zeit und Bildlaufstand
+  const scrollLocked = useRef(false);
   const rejected = useRef(new Set<number>());
   const [clipCount, setClipCount] = useState(clipSize); // löst die UI-Aktualisierung der Action-Bar aus
   const [, bump1] = useState(0);
@@ -1255,7 +1270,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       if (n === 1) { ctx.beginPath(); ctx.arc(P[0].x + ox, top + P[0].y, look.width / 2, 0, 7); ctx.fill(); }
       else { centerline(); ctx.stroke(); }
     } else if (n === 1) {
-      ctx.beginPath(); ctx.arc(P[0].x + ox, top + P[0].y, (hl ? s.size * 2.5 : widthAt(0, 0, 0)) / 2, 0, 7); ctx.fill();
+      // Punkt (i-Punkt, Komma, Dezimalpunkt): nie dünner als ein normaler Strich, auch bei leichtem Antippen
+      ctx.beginPath(); ctx.arc(P[0].x + ox, top + P[0].y, (hl ? s.size * 2.5 : Math.max(widthAt(0, 0, 0), s.size * 0.9)) / 2, 0, 7); ctx.fill();
     } else if (hl) { // Textmarker: ein einziger Pfad, Kurve durch die Mittelpunkte (Kontrollpunkt = Messpunkt)
       // Beim Aufsetzen und Abheben zittert der Stift oft ein paar Pixel zurück. Bei der breiten Markerlinie erzeugte
       // diese Richtungsumkehr mit runder Verbindung eine sichtbare Halbkugel am Anfang. Deshalb die Punkte in einer
@@ -1288,7 +1304,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         const last = i === n - 1;
         const ex = last ? P[i].x + ox : (P[i].x + P[i + 1].x) / 2 + ox;
         const ey = last ? top + P[i].y : top + (P[i].y + P[i + 1].y) / 2;
-        w += (widthAt(i, ex - sx, ey - sy) - w) * 0.45; // keine sprunghaften Breitenwechsel zwischen Segmenten
+        // Richtung über mehrere Punkte messen: bei langsamen Zügen liegen die Messpunkte <1 px auseinander und die
+        // Richtung einzelner Mini-Segmente springt – beim Füller ließ das die Breite flattern („Wackeln“).
+        const da = Math.max(0, i - 3), db = Math.min(n - 1, i + 3);
+        w += (widthAt(i, P[db].x - P[da].x, P[db].y - P[da].y) - w) * 0.45; // keine sprunghaften Breitenwechsel zwischen Segmenten
         ctx.lineWidth = w;
         ctx.beginPath(); ctx.moveTo(sx, sy);
         if (last) ctx.lineTo(ex, ey); else ctx.quadraticCurveTo(P[i].x + ox, top + P[i].y, ex, ey);
@@ -1333,31 +1352,50 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const cv = cvRef.current, sc = scRef.current;
     if (!cv || !sc) return;
     const lv = liveView.current, dpr = window.devicePixelRatio || 1, w = sc.clientWidth, h = sc.clientHeight, z = lv ? lv.z : zoomRef.current;
-    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
-      cv.width = w * dpr; cv.height = h * dpr;
-      cv.style.width = w + "px"; cv.style.height = h + "px"; cv.style.marginBottom = -h + "px";
-    }
+    // Die Zeichenebenen liegen IM Bildlaufinhalt (nicht mehr „sticky“) und ragen oben/unten/seitlich über den
+    // sichtbaren Ausschnitt hinaus. Beim Scrollen (iPad: Systemscrollen mit Schwung auf der Grafikkarte) bewegt sich
+    // die Tinte dadurch im selben Bild wie Papier und Raster – früher hinkte sie ein Bild hinterher und „schwamm“.
+    const wrap = cv.parentElement as HTMLElement | null, areaW = Math.max(w, wrap?.clientWidth ?? w), areaH = Math.max(h, wrap?.clientHeight ?? h);
+    const cw = Math.min(w + 2 * INK_OVERSCAN_X, areaW), ch = Math.min(h + 2 * INK_OVERSCAN_Y, areaH);
+    const left = Math.round(clamp(sc.scrollLeft - INK_OVERSCAN_X, 0, areaW - cw)), top0 = Math.round(clamp(sc.scrollTop - INK_OVERSCAN_Y, 0, areaH - ch));
+    const place = (c: HTMLCanvasElement) => {
+      if (c.width !== Math.round(cw * dpr) || c.height !== Math.round(ch * dpr)) {
+        c.width = Math.round(cw * dpr); c.height = Math.round(ch * dpr);
+        c.style.width = cw + "px"; c.style.height = ch + "px";
+      }
+      const t = `translate3d(${left}px, ${top0}px, 0)`;
+      if (c.style.transform !== t) c.style.transform = t;
+    };
+    // Bildschirm → Ebene: Ebenen-Pixel (u, v) entspricht der Ausschnitt-Position (u + left − scrollLeft, v + top − scrollTop)
+    const shiftX = sc.scrollLeft - left, shiftY = sc.scrollTop - top0;
+    inkOrigin.current = { left, top: top0 };
+    place(cv);
     const ctx = cv.getContext("2d")!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.translate(shiftX, shiftY);
     if (lv) ctx.translate(lv.x, lv.y); else ctx.translate(offX() - sc.scrollLeft, -sc.scrollTop);
     ctx.scale(z, z);
-    const vt = lv ? -lv.y : sc.scrollTop, v0 = vt / z - 40, v1 = (vt + h) / z + 40;
+    const vt = lv ? -lv.y : sc.scrollTop, v0 = (vt - INK_OVERSCAN_Y) / z - 40, v1 = (vt + h + INK_OVERSCAN_Y) / z + 40;
+    // Während ein Strich entsteht, ändern sich nur dessen Punkte: die fertigen Striche kommen dann aus dem Zwischenspeicher
+    const cache = inkCache.current, live = cur.current;
+    const cacheable = !!live && live.tool !== "highlighter" && !lv && !xf.current && !drag.current;
+    const cacheKey = cacheable ? `${cv.width}x${cv.height}|${left},${top0}|${sc.scrollLeft},${sc.scrollTop}|${z}|${offX()}|${darkMode}` : "";
+    const fromCache = cacheable && !!cache.canvas && cache.key === cacheKey && cache.strokes === strokes.current && cache.blocks === blocksRef.current;
+    if (!cacheable) { cache.key = ""; cache.strokes = null; }
     // Textmarker liegen auf EIGENEN Ebenen-Canvases UNTER der Handschrift-Ebene (z-Index) und werden per CSS-Mischmodus
     // mit Papier, PDF und Textfeldern verrechnet: „multiply“ auf hellem Papier (dunkle Schrift bleibt schwarz),
     // „screen“ auf dunklem Papier im Dunkelmodus (weiße Schrift bleibt weiß). Die Striche werden deckend in die Ebene
     // gezeichnet, die Deckkraft (~38–45 %) trägt die Ebene → überlappende Markerstriche dunkeln sich nicht auf.
     const layers: [HTMLCanvasElement | null, "light" | "dark"][] = [[hlLightRef.current, "light"], [hlDarkRef.current, "dark"]];
-    const hlCtx: (CanvasRenderingContext2D | null)[] = layers.map(([lc, region]) => {
+    const hlCtx: (CanvasRenderingContext2D | null)[] = fromCache ? [null, null] : layers.map(([lc, region]) => { // aus dem Zwischenspeicher: Marker-Ebenen bleiben unverändert stehen
       if (!lc) return null;
-      if (lc.width !== cv.width || lc.height !== cv.height) {
-        lc.width = cv.width; lc.height = cv.height;
-        lc.style.width = w + "px"; lc.style.height = h + "px"; lc.style.marginBottom = -h + "px";
-      }
+      place(lc);
       const c = lc.getContext("2d")!;
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
-      c.clearRect(0, 0, w, h);
+      c.clearRect(0, 0, cw, ch);
       if (region === "dark" && !darkMode) return null; // im Hellmodus ist alles Papier hell → nur die multiply-Ebene
+      c.translate(shiftX, shiftY);
       if (lv) c.translate(lv.x, lv.y); else c.translate(offX() - sc.scrollLeft, -sc.scrollTop);
       c.scale(z, z);
       if (darkMode) { // Dunkelmodus: PDF-Seiten bleiben weiß (multiply), Notizpapier ist dunkel (screen) → je Ebene beschneiden
@@ -1377,7 +1415,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       return c;
     });
     const paintHl = (s: Stroke, ox = 0, oy = 0) => { for (const c of hlCtx) if (c) paint(c, s, ox, oy, s.color, true, true, 1); };
-    for (const s of strokes.current) {
+    if (fromCache) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(cache.canvas!, 0, 0); ctx.restore(); }
+    else for (const s of strokes.current) {
       const hl = s.tool === "highlighter";
       const top = topsRef.current[s.blockId] ?? 0, bb = bbox(s), isSel = sel.current.has(s.id);
       const oy = isSel ? dragOff.current.y : 0;
@@ -1386,7 +1425,21 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       if (top + bb.y1 + oy + bleed < v0 || top + bb.y0 + oy - bleed > v1) continue;
       if (hl) paintHl(s, isSel ? dragOff.current.x : 0, oy); else paintAdaptive(ctx, s, isSel ? dragOff.current.x : 0, oy);
     }
-    if (cur.current) { if (cur.current.tool === "highlighter") paintHl(cur.current); else paintAdaptive(ctx, cur.current); }
+    if (cacheable && !fromCache) { // Stand ohne den laufenden Strich merken (Kopie auf der Grafikkarte)
+      const cc = cache.canvas ?? (cache.canvas = document.createElement("canvas"));
+      if (cc.width !== cv.width || cc.height !== cv.height) { cc.width = cv.width; cc.height = cv.height; }
+      const k = cc.getContext("2d")!;
+      k.setTransform(1, 0, 0, 1, 0, 0); k.clearRect(0, 0, cc.width, cc.height); k.drawImage(cv, 0, 0);
+      cache.key = cacheKey; cache.strokes = strokes.current; cache.blocks = blocksRef.current;
+    }
+    if (live) {
+      // Vorhergesagte Stiftpunkte (Pointer Events: getPredictedEvents) nur anzeigen – das verkürzt den sichtbaren Abstand
+      // zwischen Stiftspitze und Tinte. Gespeichert wird ausschließlich, was der Stift wirklich gezeichnet hat.
+      const pred = predicted.current, withPred = pred && pred.length && live.tool === "pen" && !snapInfo.current ? live.pts.concat(pred) : live.pts;
+      // Live dieselbe Glättung wie beim Speichern; die Stiftspitze (letzter Punkt) bleibt exakt am Stift
+      const shown = !live.raw && !snapInfo.current && inkSmoothingRef.current > 0 ? { ...live, pts: smoothStroke(withPred, inkSmoothingRef.current, 1 / z) } : withPred === live.pts ? live : { ...live, pts: withPred };
+      if (shown.tool === "highlighter") paintHl(shown); else paintAdaptive(ctx, shown);
+    }
     for (const t of textFields.current) if (sel.current.has(t.id)) {
       const r = textRect(liveText(t));
       ctx.save(); ctx.setLineDash([]); ctx.fillStyle = "rgba(37,99,235,.10)"; ctx.strokeStyle = "#2563eb"; ctx.lineWidth = 1.2 / z;
@@ -1630,7 +1683,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     if (!smartShapesEnabled || incoming.tool !== "pen" || hasArrow(incoming.lineStyle)) return incoming;
     const z = zoomRef.current;
     // Nur fluchtende Linien (≤ 2,5°, ≤ 4 px neben der Achse) verbinden – sonst bleibt der gezeichnete Winkel unverändert.
-    const options = { maxGap: 16 / z, alignmentTolerance: 4 / z, minExtension: 6 / z, minLength: 14 / z };
+    // Mindestlänge wie beim automatischen Begradigen (45 px): kurze Handschrift-Striche („1“, „l“, „i“, Bruchstrich)
+    // wurden früher mit einem benachbarten Strich verschmolzen und waren dann scheinbar verschwunden.
+    const options = { maxGap: 16 / z, alignmentTolerance: 4 / z, minExtension: 6 / z, minLength: 45 / z };
     let match: { stroke: Stroke; extension: NonNullable<ReturnType<typeof extendCollinearLine>> } | null = null;
     for (const existing of strokes.current) {
       if (existing.id === incoming.id || existing.blockId !== incoming.blockId || existing.tool !== "pen" || hasArrow(existing.lineStyle)) continue;
@@ -1735,7 +1790,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   };
   const touchDown = (e: React.PointerEvent) => {
     const now = performance.now(), g = gesture.current, x = e.clientX, y = e.clientY;
-    const palm = isPalm(e.nativeEvent, touches.current.size === 1 ? 1.6 : 1) || penActive.current;
+    const palm = isPalm(e.nativeEvent, touches.current.size === 1 ? 1.6 : 1) || penActive.current || now < penGuardUntil.current;
     if (palm || g.mode === "blocked" || touches.current.size >= 2) {
       rejected.current.add(e.pointerId);
       // Dritter Kontakt oder Ballen neben einem laufenden Finger: Geste stoppen (und zurücknehmen, falls sie gerade erst begann)
@@ -1776,19 +1831,35 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     else if (g.mode === "pinch") { stopGestureFrame(); commitLiveView(); g.mode = "blocked"; g.pinch = undefined; } // ein Finger bleibt liegen: nicht plötzlich losscrollen
   };
 
+  /** iPad: Während der Stift schreibt, kann der Bildlauf nicht laufen – auch nicht durch einen Handballen, der VOR dem
+   *  Stift aufgelegt wurde (dessen Systemscrollen lässt sich per Touch-Ereignis nicht mehr stoppen und brach Striche ab). */
+  const setScrollLock = (on: boolean) => {
+    const sc = scRef.current;
+    if (!IS_IOS || !sc || scrollLocked.current === on) return;
+    scrollLocked.current = on;
+    const left = sc.scrollLeft, top = sc.scrollTop;
+    sc.style.overflow = on ? "hidden" : "";
+    if (sc.scrollLeft !== left) sc.scrollLeft = left; // Position bleibt exakt erhalten
+    if (sc.scrollTop !== top) sc.scrollTop = top;
+  };
+  const releaseScrollLock = () => { if (!penActive.current && iosFingers.current === 0) setScrollLock(false); };
   /* ───── iPad/iPhone: Finger wie in nativen Apps ─────
      Ein Finger: Das System scrollt selbst (mit Schwung und ohne Verzögerung) – XNTS greift nicht ein.
      Zwei Finger: über Touch-Ereignisse verschieben + zoomen (gleiche Rechnung wie oben, GPU-Vorschau, Übernahme beim Loslassen).
      Apple Pencil: Systemscrollen und „Scribble“ für den Stift abschalten, damit jeder Strich ankommt. */
-  const iosGesture = useRef({ beginPinch, applyPinch, commitLiveView, stopGestureFrame });
-  iosGesture.current = { beginPinch, applyPinch, commitLiveView, stopGestureFrame };
+  const iosGesture = useRef({ beginPinch, applyPinch, commitLiveView, stopGestureFrame, releaseScrollLock });
+  iosGesture.current = { beginPinch, applyPinch, commitLiveView, stopGestureFrame, releaseScrollLock };
   useEffect(() => {
     if (!IS_IOS) return;
     const sc = scRef.current;
     if (!sc) return;
     const stylus = (t: Touch) => (t as Touch & { touchType?: string }).touchType === "stylus";
     const editable = (el: EventTarget | null) => el instanceof HTMLElement && !!el.closest("input, textarea, select, button, a, [contenteditable='true']");
-    const fingers = (list: TouchList) => { const out: Touch[] = []; for (let i = 0; i < list.length; i++) if (!stylus(list[i])) out.push(list[i]); return out; };
+    // Finger = alles außer Stift und als Handballen markierte Kontakte
+    const fingers = (list: TouchList) => { const out: Touch[] = []; for (let i = 0; i < list.length; i++) if (!stylus(list[i]) && !iosBlocked.current.has(list[i].identifier)) out.push(list[i]); return out; };
+    const contacts = (list: TouchList) => { let n = 0; for (let i = 0; i < list.length; i++) if (!stylus(list[i])) n++; return n; };
+    // Große Auflagefläche = Handballen (iPadOS meldet den Radius in CSS-px; ein Finger liegt meist bei 15–30 px)
+    const bigContact = (t: Touch) => 2 * Math.max(t.radiusX || 0, t.radiusY || 0) > PALM_MAX * PALM_SCALE * 1.3;
     const setPts = (f: Touch[]) => {
       touches.current.clear();
       for (const t of f.slice(0, 2)) touches.current.set(t.identifier, { x: t.clientX, y: t.clientY, sx: t.clientX, sy: t.clientY });
@@ -1801,8 +1872,22 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     };
     const start = (e: TouchEvent) => {
       for (let i = 0; i < e.changedTouches.length; i++) if (stylus(e.changedTouches[i])) { if (!editable(e.target) && e.cancelable) e.preventDefault(); return; }
-      if (penActive.current) { if (e.cancelable) e.preventDefault(); return; } // Handballen beim Schreiben: nicht scrollen
+      iosFingers.current = contacts(e.touches);
+      // Handballen: während der Stift schreibt, kurz danach (Pause zwischen Buchstaben) oder mit großer Auflagefläche.
+      // preventDefault beim Aufsetzen sperrt diesen Kontakt für Scrollen, Zoomen und Systemgesten bis zum Abheben.
+      const guard = penActive.current || performance.now() < penGuardUntil.current;
+      let palm = false;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (!stylus(t) && (guard || bigContact(t))) { iosBlocked.current.add(t.identifier); palm = true; }
+      }
+      if (palm) {
+        if (e.cancelable) e.preventDefault();
+        if (gesture.current.mode === "pinch") endPinch(); // Ballen kommt zu einer Zoomgeste: Zoom übernehmen und stoppen
+        return;
+      }
       const f = fingers(e.touches);
+      if (f.length === 1 && e.touches.length === 1) iosFingerStart.current = { t: performance.now(), left: sc.scrollLeft, top: sc.scrollTop };
       if (f.length >= 2 && !editable(e.target)) {
         if (e.cancelable) e.preventDefault();
         if (gesture.current.mode !== "pinch") { setPts(f); gesture.current = { mode: "pending", t0: performance.now(), scrollLeft: sc.scrollLeft, scrollTop: sc.scrollTop, zoom: zoomRef.current }; iosGesture.current.beginPinch(); }
@@ -1810,12 +1895,18 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     };
     const move = (e: TouchEvent) => {
       for (let i = 0; i < e.touches.length; i++) if (stylus(e.touches[i])) { if (e.cancelable) e.preventDefault(); return; }
+      if (penActive.current) { if (e.cancelable) e.preventDefault(); return; }
       if (gesture.current.mode !== "pinch") return;
       if (e.cancelable) e.preventDefault();
       for (const t of fingers(e.touches)) { const p = touches.current.get(t.identifier); if (p) { p.x = t.clientX; p.y = t.clientY; } }
       if (!gestureRaf.current) gestureRaf.current = requestAnimationFrame(() => iosGesture.current.applyPinch());
     };
-    const end = (e: TouchEvent) => { if (fingers(e.touches).length < 2) endPinch(); };
+    const end = (e: TouchEvent) => {
+      for (let i = 0; i < e.changedTouches.length; i++) iosBlocked.current.delete(e.changedTouches[i].identifier);
+      iosFingers.current = contacts(e.touches);
+      if (fingers(e.touches).length < 2) endPinch();
+      iosGesture.current.releaseScrollLock(); // Stift oben und kein Ballen mehr auf dem Glas → Scrollen wieder frei
+    };
     const noPageZoom = (e: Event) => e.preventDefault(); // Safari-eigenes Seitenzoomen aus – XNTS zoomt selbst
     sc.addEventListener("touchstart", start, { passive: false });
     sc.addEventListener("touchmove", move, { passive: false });
@@ -1828,13 +1919,27 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     };
   }, []);
 
+  /** Ein Zug, dessen pointerup nie ankam (iPad: Systemgeste, verlorener Capture), wird übernommen statt verworfen. */
+  const finishDangling = (e: React.PointerEvent) => {
+    if (!gestureOn.current) return;
+    onUp({ ...e, type: "pointercancel", pointerId: penPointer.current ?? e.pointerId } as unknown as React.PointerEvent);
+  };
+
   /* ───── Pointer-Events: Stift/Maus zeichnen, Finger navigieren ───── */
   const onDown = (e: React.PointerEvent) => {
     if (e.pointerType === "touch") { if (!IS_IOS) touchDown(e); return; } // iPad: Finger laufen über das System bzw. die Touch-Ereignisse oben
+    finishDangling(e); // noch offener Strich (fehlendes pointerup) → erst speichern, nie überschreiben
     if (e.pointerType === "pen") { // Stift setzt auf: laufende Finger-Gesten abbrechen (und zurücknehmen, falls der Ballen kurz vorher gescrollt hat)
       endTouches();
+      if (IS_IOS) {
+        const fs = iosFingerStart.current, sc = scRef.current;
+        if (fs && sc && iosFingers.current > 0 && performance.now() - fs.t < IOS_PALM_REVERT_MS) { sc.scrollLeft = fs.left; sc.scrollTop = fs.top; } // Ballen hat kurz vorher gescrollt
+        if (gesture.current.mode === "pinch") { stopGestureFrame(); dropLiveView(); gesture.current = { ...gesture.current, mode: "idle", pinch: undefined }; touches.current.clear(); }
+        if (iosFingers.current > 0) setScrollLock(true); // nur nötig, wenn schon ein Ballen/Finger aufliegt (sonst verhindert der Stift-touchstart das Scrollen)
+      }
       penActive.current = true;
     }
+    predicted.current = null;
     if (e.pointerType === "mouse" && e.button !== 0) return; // nur die linke Maustaste zeichnet
     if (readOnlyRef.current) { // Nur ansehen: nichts zeichnen, Ziehen verschiebt die Ansicht
       viewPan.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
@@ -1845,7 +1950,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const penTail = e.pointerType === "pen" && (e.button === 5 || (e.buttons & 32) !== 0);
     const penBarrel = e.pointerType === "pen" && !penTail && (e.button === 2 || (e.buttons & 2) !== 0);
     const useTool: Tool = penTail ? "eraser" : penBarrel && barrelAction !== "none" ? barrelAction : tool;
-    gTool.current = useTool; gestureOn.current = true; eraserHover.current = useTool === "eraser" && tool !== "eraser";
+    gTool.current = useTool; gestureOn.current = true; penPointer.current = e.pointerId; eraserHover.current = useTool === "eraser" && tool !== "eraser";
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const d = toDoc(e.clientX, e.clientY);
     if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur(); // laufende Texteingabe abschließen
@@ -1857,6 +1962,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       const b = blockAt(d.y);
       const strokeTool = activePen.kind === "marker" ? "highlighter" : useTool;
       cur.current = { id: uid(), blockId: b.id, tool: strokeTool, color, size, penKind: activePen.kind, lineStyle, pts: [{ x: d.x, y: d.y - topsRef.current[b.id], p: e.pointerType === "pen" && e.pressure > 0 ? e.pressure : 0.5 }] };
+      inkFilter.current = createInkFilter(); filterInk(inkFilter.current, d.x, d.y - topsRef.current[b.id], e.timeStamp, inkSmoothingRef.current, zoomRef.current); // Startpunkt exakt
     } else if (useTool === "text") {
       const b = blockAt(d.y), id = uid();
       textBefore.current = snap(); creating.current = true; focusId.current = id;
@@ -1891,7 +1997,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     // „Gedrückt“ über das eigene Flag statt über buttons & 1: das Radierer-Ende meldet buttons 32, die Seitentaste buttons 2
     const pressed = gestureOn.current && (e.pointerType !== "mouse" || (e.buttons & 1) !== 0);
     if (e.pointerType === "pen") { // auch schwebend: merkt sich, wo die Schreibhand gerade ist (Handballen-Zone)
-      if (!pressed) penActive.current = false;
+      if (!pressed && penActive.current) { penActive.current = false; releaseScrollLock(); }
     }
     hover.current = toDoc(e.clientX, e.clientY);
     if (!pressed) {
@@ -1930,8 +2036,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           continue;
         }
         const pts = cur.current.pts, last = pts[pts.length - 1], ly = d.y - topsRef.current[cur.current.blockId], md = MIN_DIST / zoomRef.current;
-        // Stabilisierung: der Punkt folgt dem Stift leicht verzögert und nimmt Zittern heraus
-        const f = inkSmoothingRef.current > 0 ? stabilize(last, { x: d.x, y: ly }, inkSmoothingRef.current) : { x: d.x, y: ly };
+        // Stabilisierung je nach Tempo: langsame Züge werden ruhig (kein Wackeln), schnelle Schrift bleibt direkt am Stift
+        const f = filterInk(inkFilter.current, d.x, ly, ev.timeStamp, inkSmoothingRef.current, zoomRef.current);
         const ddx = f.x - last.x, ddy = f.y - last.y;
         if (ddx * ddx + ddy * ddy >= md * md) { // Mikro-Zittern überspringen
           const rawP = e.pointerType === "pen" ? (ev.pressure > 0 ? ev.pressure : last.p) : 0.5;
@@ -1962,17 +2068,27 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       }
       else if (drag.current) { dragOff.current = { x: dragOff.current.x + d.x - drag.current.x, y: dragOff.current.y + d.y - drag.current.y }; drag.current = d; }
     }
+    // Vorhersage der nächsten Stiftpunkte (Pointer Events: getPredictedEvents) – nur angezeigt, nicht gespeichert
+    const live = cur.current;
+    if (live && live.tool === "pen" && !snapInfo.current && e.pointerType !== "mouse") {
+      const pe = e.nativeEvent.getPredictedEvents?.();
+      if (pe && pe.length) {
+        const fc = { ...inkFilter.current }, top = topsRef.current[live.blockId] ?? 0, lp = live.pts[live.pts.length - 1].p;
+        predicted.current = pe.slice(0, 4).map((pv) => { const d = toDoc(pv.clientX, pv.clientY), q = filterInk(fc, d.x, d.y - top, pv.timeStamp, inkSmoothingRef.current, zoomRef.current); return { x: q.x, y: q.y, p: lp }; });
+      } else predicted.current = null;
+    }
     if ((xf.current || drag.current) && textFields.current.some((t) => sel.current.has(t.id))) bump(); // Textfeld-Vorschau
     schedule();
   };
   const onUp = (e: React.PointerEvent) => {
     if (e.pointerType === "touch") { if (!IS_IOS) touchUp(e); return; }
+    if (e.pointerType === "pen") { penActive.current = false; penGuardUntil.current = performance.now() + PEN_GUARD_MS; releaseScrollLock(); } // kurz danach gelten neue Fingerkontakte noch als Handballen
     if (viewPan.current) { if (viewPan.current.id === e.pointerId) viewPan.current = null; return; }
     cancelSmartHold();
     if (!gestureOn.current) return; // z. B. rechte Maustaste: es lief keine Geste
     const usedTool = gTool.current;
     gestureOn.current = false; eraserHover.current = false; holdAnchor.current = null; eraseLast.current = null;
-    if (e.pointerType === "pen") penActive.current = false;
+    penPointer.current = null; predicted.current = null;
     if (cur.current) {
       let stroke = cur.current;
       const rawPts = stroke.pts, snappedRaw = snapInfo.current && !snapInfo.current.line ? rawBeforeSmartSnap.current?.pts ?? null : null;
@@ -1982,7 +2098,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         const gap = Math.hypot(d.x - last.x, ly - last.y);
         if (e.type !== "pointercancel" && gap >= MIN_DIST / zoomRef.current && gap < 40 / zoomRef.current) stroke.pts.push({ x: d.x, y: ly, p: last.p });
         // … und den fertigen Strich nachglätten (Start, Ende und Ecken bleiben erhalten)
-        if (inkSmoothingRef.current > 0) stroke = { ...stroke, pts: smoothInk(stroke.pts, inkSmoothingRef.current, 1 / zoomRef.current) };
+        // Dieselbe Glättung wie in der Live-Anzeige (draw) → der Strich springt beim Absetzen nicht
+        if (inkSmoothingRef.current > 0) stroke = { ...stroke, pts: smoothStroke(stroke.pts, inkSmoothingRef.current, 1 / zoomRef.current) };
       }
       snapInfo.current = null;
       const finalStroke = !stroke.raw && hasArrow(stroke.lineStyle) && stroke.pts.length > 1
@@ -3145,6 +3262,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </div>}
         <div ref={scRef} className="xnts-canvas-scroll flex-1 min-w-0 overflow-auto relative" style={{ touchAction: IS_IOS ? "pan-x pan-y" : "none", WebkitOverflowScrolling: "touch", cursor: readOnly ? "grab" : tool === "lasso" ? "crosshair" : tool === "eraser" ? "none" : tool === "text" ? "text" : "default" }}
           onPointerDownCapture={() => { if (selImg) setSelImg(null); }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+          onLostPointerCapture={(e) => { if (e.pointerType !== "touch" && gestureOn.current && e.pointerId === penPointer.current) finishDangling(e); }}
           onContextMenu={(e) => e.preventDefault() /* Stift-Seitentaste und „Gedrückt halten“ unter Windows öffnen sonst das Kontextmenü und brechen den Strich ab */}
           onDoubleClick={(e) => {
             if (tool !== "lasso" || readOnly) return;
@@ -3168,9 +3286,15 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             } else setSaved("Kein Inhalt in der Nähe erkannt");
           }}>
           {/* Ebenen: Papier/PDF/Textfelder → Textmarker (Mischmodus) → Handschrift. So bleibt jede Schrift unter dem Marker scharf. */}
-          <canvas ref={hlLightRef} className="xnts-hl-layer sticky top-0 left-0 pointer-events-none block" style={{ zIndex: 9, mixBlendMode: "multiply", opacity: HL_OPACITY_LIGHT }} aria-hidden="true" />
-          <canvas ref={hlDarkRef} className="xnts-hl-layer sticky top-0 left-0 pointer-events-none block" style={{ zIndex: 9, mixBlendMode: "screen", opacity: HL_OPACITY_DARK, display: darkMode ? undefined : "none" }} aria-hidden="true" />
-          <canvas ref={cvRef} className="sticky top-0 left-0 z-10 pointer-events-none block" />
+          {/* Zeichenebenen liegen im Bildlaufinhalt und scrollen dadurch exakt mit dem Papier (siehe draw()). Der Rahmen hat die
+              Größe des Inhalts und schneidet die überstehende Ebene ab, damit sie den Bildlaufbereich nicht vergrößert.
+              Bewusst ohne z-index/Deckkraft am Rahmen: so bleibt der Mischmodus der Marker-Ebenen wirksam. */}
+          <div className="xnts-ink-area absolute top-0 left-0 overflow-hidden pointer-events-none" aria-hidden="true"
+            style={{ width: `max(100%, ${PAGE_W * zoom}px)`, height: `max(100%, ${(total + 400) * zoom}px)` }}>
+            <canvas ref={hlLightRef} className="xnts-hl-layer absolute top-0 left-0 block" style={{ zIndex: 9, mixBlendMode: "multiply", opacity: HL_OPACITY_LIGHT }} />
+            <canvas ref={hlDarkRef} className="xnts-hl-layer absolute top-0 left-0 block" style={{ zIndex: 9, mixBlendMode: "screen", opacity: HL_OPACITY_DARK, display: darkMode ? undefined : "none" }} />
+            <canvas ref={cvRef} className="absolute top-0 left-0 z-10 block" />
+          </div>
           <div className="xnts-canvas-notice" role="status" aria-live="polite">{notice && <span>{notice}</span>}</div>
           <div ref={zoomLayerRef} className="relative mx-auto" style={{ width: PAGE_W * zoom, height: (total + 400) * zoom }}>
             <div className="absolute top-0 left-0" style={{ width: PAGE_W, transform: `scale(${zoom})`, transformOrigin: "0 0" }}>
@@ -3297,7 +3421,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             </section>
             <section className="notiz-settings-section">
               <h3>Handballen &amp; Finger</h3>
-              <p>Finger zeichnen nicht. Während der Stift aufliegt, werden Touchkontakte ignoriert; nach dem Abheben startet das Scrollen sofort. Große Touchflächen werden als Handballen verworfen.</p>
+              <p>Finger zeichnen nicht. Während der Stift aufliegt, werden Touchkontakte ignoriert; neue Kontakte bis kurz nach dem Abheben (0,35 s) ebenfalls – so scrollt der Handballen zwischen zwei Buchstaben nicht. Große Touchflächen werden als Handballen verworfen.</p>
               <label className="notiz-check-row"><input type="checkbox" checked={oneFingerScroll} onChange={(e) => setOneFingerScroll(e.target.checked)} /><span><strong>Mit einem Finger scrollen</strong><small>Aus: Mit zwei Fingern verschieben und zoomen.</small></span></label>
               <p>Zwei Finger: gleichzeitig verschieben und zoomen. Kleine Abstandsänderungen verschieben nur, damit die Ansicht beim Scrollen nicht ungewollt zoomt.</p>
             </section>

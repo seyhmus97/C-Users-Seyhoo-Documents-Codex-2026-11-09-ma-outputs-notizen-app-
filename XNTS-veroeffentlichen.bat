@@ -2,7 +2,7 @@
 rem XNTS 1.0.21 Solo veroeffentlichen: pruefen, bauen, nur die geaenderten Dateien hochladen.
 rem Kein --force, keine Gruppenchat-Edition; Update-Ordner und MINT-Test-App bleiben lokal.
 cd /d "%~dp0"
-set DATEIEN=src/NoteCanvas.tsx src/App.tsx src/inkEngine.ts src/style.css tests/inkEngine.test.ts src/pdfRaster.worker.ts src/PageSelectDialog.tsx src/officeConvert.ts src/zipReader.ts src/pageRange.ts src/imageImport.ts tests/importFormats.test.ts tests/fixtures/beispiel.docx PROJEKTKONTEXT.md package.json src-tauri/Cargo.toml src-tauri/tauri.conf.json android/app/build.gradle .github/workflows/native-builds.yml XNTS-veroeffentlichen.bat XNTS-testen.bat
+set DATEIEN=src/NoteCanvas.tsx src/App.tsx src/inkEngine.ts src/PenExtras.tsx src/style.css tests/inkEngine.test.ts src/pdfRaster.worker.ts src/PageSelectDialog.tsx src/officeConvert.ts src/zipReader.ts src/pageRange.ts src/imageImport.ts tests/importFormats.test.ts tests/fixtures/beispiel.docx PROJEKTKONTEXT.md package.json src-tauri/Cargo.toml src-tauri/tauri.conf.json android/app/build.gradle .github/workflows/native-builds.yml XNTS-veroeffentlichen.bat XNTS-testen.bat
 echo ===== XNTS 1.0.21 Solo veroeffentlichen =====
 echo.
 where git >nul 2>nul || (echo Git fehlt - bitte von https://git-scm.com/download/win installieren. & start https://git-scm.com/download/win & goto fehler)

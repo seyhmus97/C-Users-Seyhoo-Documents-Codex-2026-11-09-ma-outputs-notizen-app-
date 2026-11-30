@@ -55,6 +55,39 @@ export const stabilize = (last: { x: number; y: number }, target: { x: number; y
 };
 
 /**
+ * Geschwindigkeitsabhängiger Eingabefilter („1-Euro-Filter“, Casiez et al. 2012).
+ * Langsame Züge (lange Linien über das Raster, Schutzfolie) werden kräftig beruhigt – dort entsteht das
+ * sichtbare Zittern. Schnelle Züge (normale Handschrift) werden kaum gefiltert und folgen dem Stift ohne
+ * spürbare Verzögerung. Im Gegensatz zu einem festen Tiefpass ist das gleichzeitig ruhig UND direkt.
+ */
+export type InkFilter = { x: number; y: number; dx: number; dy: number; t: number; ready: boolean };
+export const createInkFilter = (): InkFilter => ({ x: 0, y: 0, dx: 0, dy: 0, t: 0, ready: false });
+const smoothingAlpha = (cutoffHz: number, dt: number) => 1 / (1 + 1 / (2 * Math.PI * cutoffHz * dt));
+/**
+ * Filtert einen Stiftpunkt. `timeMs` = Zeitstempel des (gebündelten) Ereignisses, `strength` 0 = aus … 1 = sehr ruhig,
+ * `pxPerUnit` = Bildschirm-Pixel je Dokumenteinheit (Zoom) – die Geschwindigkeit wird in Bildschirm-px/s gemessen,
+ * damit sich der Filter bei jedem Zoom gleich anfühlt. Verändert `f` und liefert den geglätteten Punkt.
+ */
+export const filterInk = (f: InkFilter, x: number, y: number, timeMs: number, strength: number, pxPerUnit = 1): { x: number; y: number } => {
+  const s = clamp(strength, 0, 1);
+  if (!f.ready || s === 0) { f.x = x; f.y = y; f.dx = 0; f.dy = 0; f.t = timeMs; f.ready = true; return { x, y }; }
+  let dt = (timeMs - f.t) / 1000;
+  if (!(dt > 0)) dt = 1 / 240; // gleiche Zeitstempel (gebündelte Ereignisse) → Abtastrate des Apple Pencil annehmen
+  dt = Math.min(dt, 0.1);
+  f.t = timeMs;
+  const aD = smoothingAlpha(1, dt); // Geschwindigkeit selbst leicht glätten
+  f.dx += aD * ((x - f.x) / dt - f.dx);
+  f.dy += aD * ((y - f.y) / dt - f.dy);
+  const speed = Math.hypot(f.dx, f.dy) * pxPerUnit;
+  // Grenzfrequenz steigt mit der Geschwindigkeit: ruhig bei langsamen Zügen, direkt bei schneller Schrift
+  const minCutoff = 2 - 0.8 * s, beta = 0.02 - 0.016 * s; // Standard (0,5): 1,6 Hz + 0,012 je px/s
+  const a = smoothingAlpha(minCutoff + beta * speed, dt);
+  f.x += a * (x - f.x);
+  f.y += a * (y - f.y);
+  return { x: f.x, y: f.y };
+};
+
+/**
  * Nachglättung beim Absetzen: gewichtetes Mittel (1-2-1) über die Nachbarpunkte.
  * Start, Ende und echte Ecken bleiben stehen, damit Buchstaben und Winkel nicht verrunden.
  * `scale` = Länge von 1 Bildschirm-Pixel in Dokumenteinheiten (1 / Zoom).
@@ -84,6 +117,52 @@ export const smoothInk = (pts: InkPoint[], strength: number, scale = 1): InkPoin
     cur = next;
   }
   return cur;
+};
+
+/** Echte Ecken eines Strichs (Knick > 62° über mindestens `reach` Länge auf beiden Seiten). */
+const findCorners = (pts: { x: number; y: number }[], reach: number): Uint8Array => {
+  const n = pts.length, corner = new Uint8Array(n), cosLimit = Math.cos((62 * Math.PI) / 180);
+  for (let i = 1; i < n - 1; i++) {
+    let j = i - 1, k = i + 1;
+    while (j > 0 && Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y) < reach) j--;
+    while (k < n - 1 && Math.hypot(pts[k].x - pts[i].x, pts[k].y - pts[i].y) < reach) k++;
+    const ax = pts[i].x - pts[j].x, ay = pts[i].y - pts[j].y, bx = pts[k].x - pts[i].x, by = pts[k].y - pts[i].y;
+    const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+    if (la >= reach && lb >= reach && (ax * bx + ay * by) / (la * lb) < cosLimit) corner[i] = 1;
+  }
+  return corner;
+};
+
+/**
+ * Glättung wie in GoodNotes: gewichtetes Mittel (Gauß) über ein festes Stück STRICHLÄNGE statt über eine feste Zahl
+ * Nachbarpunkte. Dadurch glättet sie langsame Züge (Punkte liegen < 1 px auseinander) genauso wie schnelle.
+ * – Start, Ende und echte Ecken bleiben exakt stehen; zu ihnen hin läuft die Glättung weich aus (kein Ziehen).
+ * – Der Druck wird mitgeglättet → die Strichbreite flattert nicht.
+ * – Ist schnell genug, um auch den entstehenden Strich in jedem Bild so zu zeigen: was man sieht, wird gespeichert.
+ * `strength` 0 = aus … 1 = kräftig (≈ 1 … 3 Bildschirm-px), `scale` = 1 / Zoom.
+ */
+export const smoothStroke = (pts: InkPoint[], strength: number, scale = 1): InkPoint[] => {
+  const n = pts.length, s = clamp(strength, 0, 1);
+  if (n < 4 || s === 0) return pts;
+  const sigma = (0.6 + 2.4 * s) * scale, reachMax = 2.5 * sigma, inv = 1 / (2 * sigma * sigma);
+  const L = new Float64Array(n);
+  for (let i = 1; i < n; i++) L[i] = L[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+  const fixed = findCorners(pts, 6 * scale);
+  fixed[0] = fixed[n - 1] = 1;
+  const out: InkPoint[] = new Array(n);
+  let segStart = 0;
+  for (let i = 0; i < n; i++) {
+    if (fixed[i]) { out[i] = pts[i]; segStart = i; continue; }
+    let segEnd = i + 1; while (!fixed[segEnd]) segEnd++;
+    // symmetrisches Fenster, das zu festen Punkten hin schrumpft → Ecken und Enden werden nicht verschoben
+    const r = Math.min(reachMax, L[i] - L[segStart], L[segEnd] - L[i]);
+    if (r <= 0) { out[i] = pts[i]; continue; }
+    let sx = 0, sy = 0, sp = 0, sw = 0;
+    for (let j = i; j >= segStart && L[i] - L[j] <= r; j--) { const d = L[i] - L[j], w = Math.exp(-d * d * inv); sx += pts[j].x * w; sy += pts[j].y * w; sp += pts[j].p * w; sw += w; }
+    for (let j = i + 1; j <= segEnd && L[j] - L[i] <= r; j++) { const d = L[j] - L[i], w = Math.exp(-d * d * inv); sx += pts[j].x * w; sy += pts[j].y * w; sp += pts[j].p * w; sw += w; }
+    out[i] = { x: sx / sw, y: sy / sw, p: sp / sw };
+  }
+  return out;
 };
 
 /** Entfernt das Zittern am Strichende, das beim Stillhalten des Stifts entsteht. */

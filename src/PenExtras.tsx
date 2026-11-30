@@ -1,7 +1,7 @@
 // PenExtras.tsx – Vorschau für Stifttyp/Glättung und lokale Stift-Diagnose (Einstellungen).
 // Die Diagnose liest nur Pointer-Ereignisse im eigenen Feld aus; es wird nichts gespeichert oder übertragen.
 import { useMemo, useState } from "react";
-import { inkWidth, smoothInk, type InkKind, type InkPoint } from "./inkEngine";
+import { inkWidth, smoothStroke, type InkKind, type InkPoint } from "./inkEngine";
 
 // feste, absichtlich zittrige „Handschrift“ als Testschwung (kein Zufall → Vorschau flackert nicht)
 const SAMPLE: InkPoint[] = Array.from({ length: 70 }, (_, i) => {
@@ -11,7 +11,7 @@ const SAMPLE: InkPoint[] = Array.from({ length: 70 }, (_, i) => {
 
 export function PenPreview({ kind, size, color, smoothing, sensitivity }: { kind: InkKind; size: number; color: string; smoothing: number; sensitivity: number }) {
   const segs = useMemo(() => {
-    const pts = smoothing > 0 ? smoothInk(SAMPLE, smoothing, 1) : SAMPLE;
+    const pts = smoothing > 0 ? smoothStroke(SAMPLE, smoothing, 1) : SAMPLE;
     return pts.slice(1).map((b, i) => {
       const a = pts[i], p = Math.min(1, Math.max(0.05, 0.5 + (b.p - 0.5) * sensitivity));
       return { a, b, w: inkWidth(kind, size, p, b.x - a.x, b.y - a.y, false) };

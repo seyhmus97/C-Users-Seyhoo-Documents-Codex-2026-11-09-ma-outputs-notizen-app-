@@ -33,7 +33,23 @@ export default function App() {
     offlineReady: [offlineReady, setOfflineReady],
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
-  } = useRegisterSW({ immediate: true });
+  } = useRegisterSW({
+    immediate: true,
+    // Safari/iPad: Eine vom Home-Bildschirm gestartete App lädt die Seite kaum je neu und sucht deshalb nie nach Updates.
+    // Darum beim Zurückkehren in die App und alle 30 Minuten nachsehen; eine neue Version meldet dann „Jetzt aktualisieren“.
+    onRegisteredSW(_url, registration) {
+      if (!registration) return;
+      let last = 0;
+      const check = () => {
+        if (!navigator.onLine || Date.now() - last < 60_000) return; // höchstens einmal pro Minute
+        last = Date.now();
+        registration.update().catch(() => { /* offline oder Server nicht erreichbar: beim nächsten Mal */ });
+      };
+      document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
+      window.addEventListener("focus", check);
+      window.setInterval(check, 30 * 60_000);
+    },
+  });
   const [nodes, setNodes] = useState<N[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [studySpace, setStudySpace] = useState(false);
