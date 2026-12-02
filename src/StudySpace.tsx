@@ -106,6 +106,15 @@ export default function StudySpace({ onBack, darkMode, theme, onThemeChange, onB
   const [mode, setMode] = useState<"groups" | "room">("groups");
   const [layer, setLayer] = useState<"shared" | "private">("shared");
   const [callOpen, setCallOpen] = useState(false);
+  // Eigene Ebene über dem Live-Mitschrieb: beide Ebenen einzeln ein-/ausblendbar, Übertragung folgen, Hand heben (Prototyp, lokal)
+  const [showShared, setShowShared] = useState(true);
+  const [showOwn, setShowOwn] = useState(true);
+  const [follow, setFollow] = useState(true);
+  const [hand, setHand] = useState(false);
+  // Anruf-Vorschau: Sprache oder Video, Stummschalten, Kamera, Seite teilen – ohne echte Verbindung
+  const [call, setCall] = useState<{ video: boolean; start: number; mute: boolean; cam: boolean; share: boolean } | null>(null);
+  const [callNow, setCallNow] = useState(Date.now());
+  useEffect(() => { if (!call) return; const t = window.setInterval(() => setCallNow(Date.now()), 1000); return () => window.clearInterval(t); }, [call]);
   const [privateLoading, setPrivateLoading] = useState(false);
   const [focus, setFocus] = useState(false); // Fokusmodus der Notiz: Raumleiste, Gruppenleiste und Chat ausblenden
   // Gruppenchat: Verlauf je Gruppe lokal (IndexedDB); Panel offen/zu wird gemerkt
@@ -154,6 +163,11 @@ export default function StudySpace({ onBack, darkMode, theme, onThemeChange, onB
   const canManage = self?.role === "admin";
   const privateId = group && doc ? privateNoteId(group.id, doc.id) : "";
   const sharedId = group && doc ? sharedNoteId(group.id, doc.id) : "";
+  useEffect(() => { // Übertragung folgen: zur übertragenen Gruppennotiz wechseln (die eigene Ebene bleibt gewählt)
+    if (!group || !group.transmitting || !follow || !group.liveDocId || group.liveDocId === group.selectedDocId) return;
+    updateGroup(group.id, (g) => ({ ...g, selectedDocId: g.liveDocId ?? g.selectedDocId }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [group?.id, group?.transmitting, group?.liveDocId, group?.selectedDocId, follow]);
   const editorTitle = doc ? `${group?.name ?? "Gruppe"} · ${doc.title}` : "Gruppennotiz";
 
   const updateGroup = (id: string, change: (g: StudyGroup) => StudyGroup) => {
@@ -198,9 +212,9 @@ export default function StudySpace({ onBack, darkMode, theme, onThemeChange, onB
     try {
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
       const ownKey = "note:" + privateNoteId(group.id, doc.id);
-      if (!(await kvGet(ownKey))) {
-        const shared = await kvGet("note:" + sharedNoteId(group.id, doc.id));
-        if (shared) await kvSet(ownKey, shared);
+      if (!(await kvGet(ownKey))) { // neue eigene Ebene: gleiche Seiten wie die Gruppennotiz, aber ohne deren Striche und Texte – die kommen live als Ebene darunter
+        const shared = await kvGet<{ strokes?: unknown[]; texts?: unknown[] } & Record<string, unknown>>("note:" + sharedNoteId(group.id, doc.id));
+        if (shared) await kvSet(ownKey, { ...shared, strokes: [], texts: [], stickies: [], audio: [], ownLayer: true });
       }
     } finally {
       setPrivateLoading(false);
@@ -305,7 +319,7 @@ export default function StudySpace({ onBack, darkMode, theme, onThemeChange, onB
             <div className="xnts-roombar__title"><strong>{doc?.title ?? "Gruppennotiz"}</strong><span>{group.name}</span></div>
             <div className="xnts-roombar__seg" role="group" aria-label="Gemeinsame oder private Notiz">
               <button type="button" aria-pressed={layer === "shared"} onClick={() => setLayer("shared")} title="Gemeinsame Gruppennotiz">Gemeinsam</button>
-              <button type="button" aria-pressed={layer === "private"} disabled={privateLoading} onClick={() => void openPrivateCopy()} title="Deine private Kopie – nur du siehst deine Ergänzungen">{privateLoading ? "Kopiere …" : "Meine privat"}</button>
+              <button type="button" aria-pressed={layer === "private"} disabled={privateLoading} onClick={() => void openPrivateCopy()} title="Deine eigene Ebene über dem Mitschrieb – nur du siehst sie, der Mitschrieb bleibt unverändert">{privateLoading ? "Bereite vor …" : "Meine Ebene"}</button>
             </div>
             <span className="xnts-roombar__spacer" />
             {group.transmitting ? <>
@@ -314,7 +328,14 @@ export default function StudySpace({ onBack, darkMode, theme, onThemeChange, onB
               {(canManage || group.presenterId === SELF_ID) && <button type="button" className="xnts-roombar__btn" onClick={stopTransmission}>Stoppen</button>}
             </> : <button type="button" className="xnts-roombar__btn xnts-roombar__btn--go" onClick={startTransmission} disabled={!self?.canTransmit || !doc} title={self?.canTransmit ? "Aktuelle Gruppennotiz übertragen" : "Ein Admin muss dir das Übertragungsrecht geben"}>Übertragen</button>}
             <button type="button" className="xnts-roombar__btn" onClick={() => setChatOpen(!chatOpen)} aria-pressed={chatOpen} aria-label="Gruppenchat" title="Gruppenchat ein-/ausblenden (Prototyp, lokal gespeichert)">💬{chat.length ? ` ${chat.length}` : ""}</button>
-            <button type="button" className="xnts-roombar__btn" onClick={() => setCallOpen(true)} aria-label="Gruppenanruf (Vorschau)" title="Gruppenanruf – Vorschau, Telefonie ist nicht verbunden">☎</button>
+            {layer === "private" && <>
+              <button type="button" className="xnts-roombar__btn" aria-pressed={showShared} onClick={() => setShowShared((v) => !v)} title="Mitschrieb der Gruppe (nur ansehen) ein-/ausblenden">Mitschrieb {showShared ? "an" : "aus"}</button>
+              <button type="button" className="xnts-roombar__btn" aria-pressed={showOwn} onClick={() => setShowOwn((v) => !v)} title="Deine eigenen Notizen ein-/ausblenden">Meine {showOwn ? "an" : "aus"}</button>
+            </>}
+            {group.transmitting && <button type="button" className="xnts-roombar__btn" aria-pressed={follow} onClick={() => setFollow((v) => !v)} title="Übertragung folgen: wechselt automatisch zur übertragenen Notiz">Folgen {follow ? "an" : "aus"}</button>}
+            <button type="button" className="xnts-roombar__btn" aria-pressed={hand} onClick={() => setHand((v) => !v)} title="Hand heben (Prototyp – andere sehen es erst mit Backend/Realtime)">✋{hand ? " gehoben" : ""}</button>
+            <button type="button" className="xnts-roombar__btn" onClick={() => setCall({ video: false, start: Date.now(), mute: false, cam: false, share: false })} aria-label="Sprachanruf (Vorschau)" title="Sprachanruf – Vorschau, Telefonie ist nicht verbunden">☎</button>
+            <button type="button" className="xnts-roombar__btn" onClick={() => setCall({ video: true, start: Date.now(), mute: false, cam: true, share: false })} aria-label="Videoanruf (Vorschau)" title="Videoanruf – Vorschau, Telefonie ist nicht verbunden">🎥</button>
             <span className="xnts-status xnts-status--prototype" title="Prototyp auf diesem Gerät: Gruppen, Rollen, Chat und Notizen sind lokal gespeichert. Echte Einladungen und Synchronisierung brauchen Backend/Realtime; Gruppenanrufe brauchen Telefonie-Infrastruktur.">Prototyp</span>
           </div>}
           <div className="relative flex flex-1 min-h-0 flex-col lg:flex-row">
@@ -369,7 +390,11 @@ export default function StudySpace({ onBack, darkMode, theme, onThemeChange, onB
             </details>
 
             <div className="mt-auto p-3">
-              <button onClick={() => setCallOpen(true)} className="flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-sm font-semibold text-indigo-800 hover:bg-indigo-100">☎ Gruppenanruf öffnen <Status kind="prototype" /></button>
+              <div className="flex gap-2">
+                <button onClick={() => setCall({ video: false, start: Date.now(), mute: false, cam: false, share: false })} className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-sm font-semibold text-indigo-800 hover:bg-indigo-100">☎ Anrufen</button>
+                <button onClick={() => setCall({ video: true, start: Date.now(), mute: false, cam: true, share: false })} className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-sm font-semibold text-indigo-800 hover:bg-indigo-100">🎥 Video</button>
+              </div>
+              <button onClick={() => setCallOpen(true)} className="mt-2 w-full text-center text-[11px] text-slate-500 underline">Was fehlt für echte Anrufe? <Status kind="prototype" /></button>
             </div>
           </aside>
 
@@ -377,7 +402,7 @@ export default function StudySpace({ onBack, darkMode, theme, onThemeChange, onB
             <div className="relative flex-1 min-h-0 min-w-0">
               {privateLoading ? <div className="grid h-full place-items-center text-sm text-slate-500">Private Kopie wird gespeichert und vorbereitet …</div>
                 : doc && layer === "shared" ? <NoteCanvas compact readOnly={!self?.canEditShared} onFocusChange={setFocus} key={sharedId} noteId={sharedId} title={editorTitle} darkMode={darkMode} theme={theme} onThemeChange={onThemeChange} onBackup={onBackup} onRestore={onRestore} />
-                : doc ? <NoteCanvas compact onFocusChange={setFocus} key={privateId} noteId={privateId} title={`Privat · ${doc.title}`} darkMode={darkMode} theme={theme} onThemeChange={onThemeChange} onBackup={onBackup} onRestore={onRestore} />
+                : doc ? <NoteCanvas compact onFocusChange={setFocus} key={privateId} noteId={privateId} underlayNoteId={sharedId} underlayVisible={showShared} ownHidden={!showOwn} title={`Meine Ebene · ${doc.title}`} darkMode={darkMode} theme={theme} onThemeChange={onThemeChange} onBackup={onBackup} onRestore={onRestore} />
                 : <div className="grid h-full place-items-center text-sm text-slate-500">Lege eine Gruppennotiz an, um loszulegen.</div>}
             </div>
           </main>
@@ -410,6 +435,24 @@ export default function StudySpace({ onBack, darkMode, theme, onThemeChange, onB
         </div>
       ) : <div className="grid flex-1 place-items-center text-sm text-slate-500">Wähle eine Gruppe aus oder erstelle eine neue.</div>}
 
+      {call && <div className="xnts-call" role="region" aria-label={call.video ? "Videoanruf (Vorschau)" : "Sprachanruf (Vorschau)"}>
+        <div className="xnts-call__head"><i aria-hidden="true" /><strong>{call.video ? "Videoanruf" : "Sprachanruf"} · {group?.name ?? "Lerngruppe"}</strong>
+          <span>{Math.floor((callNow - call.start) / 60000)}:{String(Math.floor(((callNow - call.start) / 1000) % 60)).padStart(2, "0")}</span><Status kind="prototype" /></div>
+        <div className={"xnts-call__tiles" + (call.video ? " is-video" : "")}>
+          {callParticipants.map((m, k) => { const me = m.id === SELF_ID; return <div key={m.id} className={"xnts-call__tile" + (me && !call.mute ? " is-talking" : "")}>
+            <span className="xnts-call__avatar" style={{ background: ["#4b37c8", "#4f8a76", "#c4694a", "#2563eb"][k % 4] }}>{m.name.slice(0, 1).toUpperCase()}</span>
+            <small>{me ? "Du" : m.name}{me && call.mute ? " · stumm" : ""}{me && call.video && !call.cam ? " · Kamera aus" : ""}</small>
+          </div>; })}
+          {call.share && <div className="xnts-call__tile is-share"><span className="xnts-call__avatar">▤</span><small>Notizseite (geteilt)</small></div>}
+        </div>
+        <div className="xnts-call__ctrl" role="group" aria-label="Anrufsteuerung">
+          <button type="button" aria-pressed={call.mute} onClick={() => setCall({ ...call, mute: !call.mute })} title={call.mute ? "Stummschaltung aufheben" : "Stummschalten"} aria-label={call.mute ? "Stummschaltung aufheben" : "Stummschalten"}>{call.mute ? "🔇" : "🎙"}</button>
+          <button type="button" aria-pressed={call.video && call.cam} onClick={() => setCall({ ...call, video: true, cam: !(call.video && call.cam) })} title="Kamera an/aus" aria-label="Kamera an oder aus">📷</button>
+          <button type="button" aria-pressed={call.share} onClick={() => setCall({ ...call, share: !call.share })} title="Notizseite im Anruf zeigen" aria-label="Notizseite im Anruf zeigen">🖥</button>
+          <button type="button" className="is-end" onClick={() => setCall(null)} title="Anruf beenden" aria-label="Anruf beenden">✆</button>
+        </div>
+        <p className="xnts-call__note">Vorschau ohne Verbindung: Mikrofon und Kamera werden nicht benutzt. Echte Anrufe brauchen Telefonie-Infrastruktur (WebRTC mit Signalisierungs- und TURN-Server) und Anmeldung.</p>
+      </div>}
       {callOpen && <div className="fixed inset-0 z-[100] grid place-items-center bg-slate-950/45 p-4" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setCallOpen(false); }}>
         <div role="dialog" aria-modal="true" aria-labelledby="study-call-title" className="w-full max-w-md rounded-3xl border border-white/50 bg-white p-6 shadow-2xl">
           <div className="mb-4 flex items-start justify-between gap-4">

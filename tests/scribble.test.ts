@@ -65,3 +65,23 @@ test("Buchstaben mit Zacken und Wellenlinien bleiben stehen", () => {
   assert.equal(scribbleInfo(poly([[0, 30], [0, 0], [20, 30], [20, 0], [40, 30], [40, 0]], 400)), null, "NN");
   assert.equal(scribbleInfo(sample((t) => ({ x: 10 + t * 150, y: 30 + 8 * Math.sin(t * Math.PI * 10) }), 500)), null, "Wellenlinie");
 });
+
+/* Dezember 2026: weniger kritzeln – drei dichte Züge oder vier bis fünf Züge über ein hohes Wort reichen */
+test("drei dichte Züge und hohe Wörter löschen", () => {
+  assert.ok(scribbleInfo(quick(3, 60, 10)), "3 dichte Züge");
+  assert.ok(scribbleInfo(quick(3, 40, 5)), "3 Züge über einem kurzen Wort");
+  assert.ok(scribbleInfo(quick(4, 60, 30)), "4 Züge über einem hohen Wort");
+  assert.ok(scribbleInfo(quick(4, 100, 40)), "4 Züge über einem langen, hohen Wort");
+  assert.ok(scribbleInfo(quick(5, 60, 35)), "5 Züge über zwei Zeilen");
+});
+test("Schreibschrift bleibt auch mit den lockereren Schwellen stehen", () => {
+  const cases: [string, P[]][] = [
+    ["uuuu", sample((t) => { const u = t * 4; return { x: 10 + u * 16, y: 10 + 16 * Math.abs(Math.sin(u * Math.PI)) }; }, 300)],
+    ["nnnn", sample((t) => { const u = t * 4; return { x: 10 + u * 16, y: 30 - 16 * Math.abs(Math.sin(u * Math.PI)) }; }, 300)],
+    ["Schleifen lll", sample((t) => { const u = t * Math.PI * 6; return { x: 10 + u * 7 - 8 * Math.sin(u), y: 30 - 22 * Math.abs(Math.sin(u / 2)) }; }, 300)],
+    ["Unterstreichung hin und zurück", sample((t) => ({ x: 10 + 120 * (t < 0.5 ? t * 2 : 2 - t * 2), y: 40 + (t < 0.5 ? 0 : 6) }), 200)],
+  ];
+  for (const [name, pts] of cases) assert.equal(scribbleInfo(pts), null, name);
+  const info = scribbleInfo(knot)!;
+  assert.ok(scribbleCovers(knot, info, sample((t) => ({ x: 20 + t * 80, y: 40 }), 80), 4), "Wort, das zu gut einem Drittel unter dem Knäuel liegt");
+});

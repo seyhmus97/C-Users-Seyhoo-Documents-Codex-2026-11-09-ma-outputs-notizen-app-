@@ -53,6 +53,17 @@ export default function App() {
   const [nodes, setNodes] = useState<N[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [studySpace, setStudySpace] = useState(false);
+  // Startbildschirm wie in GoodNotes (Ordner und Notizbücher als Kacheln); die bisherige Bibliothek lässt sich in den Einstellungen einschalten
+  const [classic, setClassic] = useState(() => { try { return localStorage.getItem("xnts-classic-library") === "true"; } catch { return false; } });
+  const [home, setHome] = useState(() => { try { return localStorage.getItem("xnts-classic-library") !== "true"; } catch { return true; } });
+  const [homeFolder, setHomeFolder] = useState<string | null>(() => { try { return localStorage.getItem("xnts-home-folder") || null; } catch { return null; } });
+  useEffect(() => { try { localStorage.setItem("xnts-classic-library", String(classic)); } catch { /* nur für diese Sitzung */ } }, [classic]);
+  useEffect(() => { try { if (homeFolder) localStorage.setItem("xnts-home-folder", homeFolder); else localStorage.removeItem("xnts-home-folder"); } catch { /* nur Komfort */ } }, [homeFolder]);
+  useEffect(() => { // Schalter in den Notiz-Einstellungen
+    const h = (e: Event) => { const on = !!(e as CustomEvent<boolean>).detail; setClassic(on); if (on) setHome(false); };
+    window.addEventListener("xnts-classic-library", h);
+    return () => window.removeEventListener("xnts-classic-library", h);
+  }, []);
   const [lib, setLib] = useState(() => window.matchMedia("(min-width: 1280px)").matches);
   const [libWidth, setLibWidth] = useState(readLibWidth);
   const [libDragging, setLibDragging] = useState(false);
@@ -191,15 +202,17 @@ export default function App() {
     // Müllabfuhr: Notiz-Inhalt UND zugehörige PDFs löschen (verzögert, damit ein letztes Auto-Speichern der geschlossenen Notiz nicht zurückschreibt)
     const notes = ids.filter((i) => byId(i)?.type === "note");
     setTimeout(() => notes.forEach(async (i) => {
-      const d = await kvGet<{ blocks?: { docId?: string; pageNum?: number }[]; images?: { assetId?: string }[] }>("note:" + i);
+      const d = await kvGet<{ blocks?: { docId?: string; pageNum?: number }[]; images?: { assetId?: string }[]; audio?: { id?: string }[] }>("note:" + i);
       new Set(d?.images?.map((im) => im.assetId).filter(Boolean)).forEach((x) => kvDel("img:" + x)); // eingefügte Bilder
       new Set(d?.blocks?.map((b) => b.docId).filter(Boolean)).forEach((x) => kvDel("pdf:" + x));
+      d?.audio?.forEach((a) => { if (a.id) kvDel("audio:" + a.id); }); // Audioaufnahmen der Notiz
       d?.blocks?.forEach((b) => { if (b.docId && b.pageNum) kvDel(rasterKey(b.docId, b.pageNum)); }); // Rasterbilder der Seiten
       kvDel("note:" + i);
     }), 400);
     const rest = nodes.filter((n) => !ids.includes(n.id));
     setNodes(rest); closeMenu();
     if (active && ids.includes(active)) setActive(rest.find((n) => n.type === "note")?.id ?? null);
+    if (homeFolder && ids.includes(homeFolder)) setHomeFolder(null);
   };
   const moveTo = (to: string | null) => {
     if (!moving || to === moving || (to && desc(moving).includes(to))) return;
@@ -346,7 +359,7 @@ export default function App() {
   }, [menu, menuPos, nodes]);
   useEffect(() => { // außerhalb tippen, Esc, Bildlauf oder Fenstergröße schließen das Menü
     if (!menu) return;
-    const down = (e: PointerEvent) => { if (!menuRef.current?.contains(e.target as Node) && !(e.target as HTMLElement)?.closest?.(".notiz-library-row.is-menu-open .notiz-library-row__more")) closeMenu(); };
+    const down = (e: PointerEvent) => { if (!menuRef.current?.contains(e.target as Node) && !(e.target as HTMLElement)?.closest?.(".notiz-library-row.is-menu-open .notiz-library-row__more, .is-menu-open > .xnts-home__more")) closeMenu(); };
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") closeMenu(); };
     const away = (e: Event) => { if (!menuRef.current?.contains(e.target as Node)) closeMenu(); };
     window.addEventListener("pointerdown", down, true); window.addEventListener("keydown", key); window.addEventListener("resize", closeMenu); window.addEventListener("scroll", away, true);
@@ -376,7 +389,87 @@ export default function App() {
   };
 
   // Im Lernraum gehört die Breite der Gruppennotiz: die persönliche Bibliothek bleibt dort ausgeblendet
-  const showLib = lib && !(GROUPS_ENABLED && studySpace);
+  const homeVisible = !classic && home && !(GROUPS_ENABLED && studySpace);
+  const showLib = lib && !(GROUPS_ENABLED && studySpace) && !homeVisible && classic;
+  const openFromHome = (n: N) => {
+    if (n.type === "folder") { setHomeFolder(n.id); setQ(""); return; }
+    setActive(n.id); patch(n.id, { opened: Date.now() }); setHome(false); setQ("");
+  };
+  const homeScreen = (): React.ReactNode => {
+    const folder = homeFolder ? byId(homeFolder) : undefined;
+    const here = (folder ? nodes.filter((n) => n.parentId === folder.id) : nodes.filter((n) => !n.parentId));
+    const search = q.trim().toLowerCase(), found = search ? nodes.filter((n) => n.name.toLowerCase().includes(search)) : null;
+    const list = found ?? here, folders = list.filter((n) => n.type === "folder"), notes = list.filter((n) => n.type === "note");
+    const last = nodes.filter((n) => n.type === "note" && n.opened).sort((a, b) => (b.opened ?? 0) - (a.opened ?? 0))[0];
+    const crumbs: N[] = []; for (let p = folder; p; p = p.parentId ? byId(p.parentId) : undefined) crumbs.unshift(p);
+    const hour = new Date().getHours(), hello = hour < 11 ? "Guten Morgen" : hour < 18 ? "Guten Tag" : "Guten Abend";
+    const count = (id: string) => desc(id).filter((x) => byId(x)?.type === "note").length;
+    const tileMenu = (n: N) => (e: React.MouseEvent<HTMLButtonElement>) => { e.stopPropagation(); if (menu === n.id) { closeMenu(); return; } const r = e.currentTarget.getBoundingClientRect(); openMenu(n.id, r.right, r.bottom + 4, true); };
+    const press = (n: N) => ({
+      onContextMenu: (e: React.MouseEvent) => { if (edit === n.id || moving) return; e.preventDefault(); openMenu(n.id, e.clientX, e.clientY); },
+      onPointerDown: (e: React.PointerEvent) => { if (edit !== n.id && !moving) startLongPress(e, n.id); }, onPointerMove: moveLongPress, onPointerUp: endLongPress, onPointerCancel: endLongPress,
+    });
+    const rename = (n: N) => <input autoFocus defaultValue={n.name} enterKeyHint="done" autoCapitalize="sentences" className="xnts-rename xnts-home__rename" aria-label="Neuer Name"
+      onFocus={(e) => e.target.select()} onBlur={(e) => commit(n.id, e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} onClick={(e) => e.stopPropagation()} />;
+    return <section className="xnts-home" aria-label="Startbildschirm">
+      <header className="xnts-home__bar">
+        <img src={import.meta.env.BASE_URL + "notizraum-logo.svg"} alt="XNTS" className="xnts-home__logo" />
+        <label className="xnts-home__search"><span aria-hidden="true">⌕</span><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Notizen und Ordner suchen" aria-label="Notizen und Ordner suchen" />{q && <button type="button" aria-label="Suche leeren" onClick={() => setQ("")}>×</button>}</label>
+        {GROUPS_ENABLED && <button type="button" className="xnts-home__iconbtn" onClick={() => setStudySpace(true)} title="Lerngruppen & Chat (Prototyp)" aria-label="Lerngruppen öffnen">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2" /><path d="M3 20c.6-3.3 3-5 6-5s5.4 1.7 6 5" /><circle cx="17" cy="9" r="2.4" /><path d="M16.5 14.2c2.4.2 4 1.7 4.5 4.3" /></svg></button>}
+        <div className="notiz-library-more-wrap">
+          <button type="button" className="xnts-home__iconbtn" aria-haspopup="menu" aria-expanded={libraryMenu} onClick={() => setLibraryMenu((v) => !v)} title="Mehr" aria-label="Mehr">⋯</button>
+          {libraryMenu && <div className="notiz-library-more-menu xnts-home__menu" role="menu" onKeyDown={(e) => { if (e.key === "Escape") setLibraryMenu(false); }}>
+            <button role="menuitem" onClick={() => { setLibraryMenu(false); backup(); }}>Backup speichern</button>
+            <button role="menuitem" onClick={() => { setLibraryMenu(false); restoreInput.current?.click(); }}>Backup laden</button>
+            <button role="menuitem" onClick={() => { setLibraryMenu(false); openTutorial("overview"); }}>Hilfe · Visuelle Anleitungen</button>
+            <button role="menuitem" onClick={() => { setLibraryMenu(false); setTheme(darkMode ? "light" : "dark"); }}>{darkMode ? "Helles Design" : "Dunkles Design"}</button>
+            <button role="menuitem" onClick={() => { setLibraryMenu(false); setClassic(true); setHome(false); setLib(true); }}>Klassische Bibliothek verwenden</button>
+            {installPrompt && <button role="menuitem" onClick={() => { setLibraryMenu(false); installApp(); }}>XNTS installieren</button>}
+          </div>}
+        </div>
+      </header>
+      <div className="xnts-home__scroll">
+        {!folder && !found && <div className="xnts-home__hello"><h1>{hello}</h1><p>Mach dort weiter, wo du aufgehört hast – oder beginne etwas Neues.</p></div>}
+        {!folder && !found && last && <button type="button" className="xnts-home__continue" onClick={() => openFromHome(last)}>
+          <span className="xnts-home__cover" style={{ background: folderColor(last) }} aria-hidden="true"><i /></span>
+          <span className="xnts-home__continue-text"><small>Weitermachen</small><strong>{last.name}</strong><em>{pathOf(last.id).split(" › ").slice(0, -1).join(" › ") || "Oberste Ebene"} · {ago(last.opened)}</em></span>
+          <b aria-hidden="true">›</b>
+        </button>}
+        <div className="xnts-home__head">
+          <nav className="xnts-home__crumbs" aria-label="Ordnerpfad">
+            <button type="button" onClick={() => { setHomeFolder(null); setQ(""); }} aria-current={!folder && !found ? "page" : undefined}>Start</button>
+            {!found && crumbs.map((c) => <span key={c.id}><i aria-hidden="true">›</i><button type="button" onClick={() => setHomeFolder(c.id)} aria-current={c.id === folder?.id ? "page" : undefined}>{c.name}</button></span>)}
+            {found && <span><i aria-hidden="true">›</i><b>Suche „{q.trim()}“</b></span>}
+          </nav>
+          {!found && <div className="xnts-home__add">
+            <button type="button" className="is-primary" onClick={() => { add(folder?.id ?? null, "note"); setEdit(null); setHome(false); }}>＋ Notiz</button>
+            <button type="button" onClick={() => add(folder?.id ?? null, "folder")}>＋ Ordner</button>
+          </div>}
+        </div>
+        {moving && <div className="xnts-home__moving" role="status"><span>„{byId(moving)?.name}“ verschieben: Zielordner antippen</span><button type="button" onClick={() => moveTo(folder?.id ?? null)}>Hierher</button><button type="button" onClick={() => setMoving(null)}>Abbrechen</button></div>}
+        {folders.length > 0 && <><h2 className="xnts-home__h2">Ordner</h2>
+        <div className="xnts-home__folders">{folders.map((n) => <div key={n.id} className={"xnts-home__folder" + (menu === n.id ? " is-menu-open" : "")} {...press(n)}>
+          <button type="button" className="xnts-home__tile" onClick={() => { if (consumeLongPress()) return; if (moving) { if (moving !== n.id && !desc(moving).includes(n.id)) moveTo(n.id); return; } openFromHome(n); }}>
+            <span className="xnts-home__folder-art" style={{ "--folder": n.color ?? FOLDER_COLORS[0] } as React.CSSProperties} aria-hidden="true"><em>{n.icon ?? "📁"}</em></span>
+            {edit === n.id ? rename(n) : <strong>{n.name}</strong>}
+            <small>{moving ? (moving !== n.id && !desc(moving).includes(n.id) ? "Hierher verschieben" : "—") : `${count(n.id)} ${count(n.id) === 1 ? "Notiz" : "Notizen"}`}</small>
+          </button>
+          {!moving && edit !== n.id && <button type="button" className="xnts-home__more" aria-label={`Aktionen für „${n.name}“`} aria-haspopup="menu" aria-expanded={menu === n.id} onClick={tileMenu(n)}>⋯</button>}
+        </div>)}</div></>}
+        {notes.length > 0 && <><h2 className="xnts-home__h2">Notizen</h2>
+        <div className="xnts-home__notes">{notes.map((n) => <div key={n.id} className={"xnts-home__note" + (menu === n.id ? " is-menu-open" : "")} {...press(n)}>
+          <button type="button" className="xnts-home__tile" onClick={() => { if (consumeLongPress() || moving) return; openFromHome(n); }} title={pathOf(n.id)}>
+            <span className="xnts-home__cover" style={{ background: folderColor(n) }} aria-hidden="true"><i /></span>
+            {edit === n.id ? rename(n) : <strong>{n.name}</strong>}
+            <small>{found ? (pathOf(n.id).split(" › ").slice(0, -1).join(" › ") || "Oberste Ebene") : ago(n.opened)}</small>
+          </button>
+          {!moving && edit !== n.id && <button type="button" className="xnts-home__more" aria-label={`Aktionen für „${n.name}“`} aria-haspopup="menu" aria-expanded={menu === n.id} onClick={tileMenu(n)}>⋯</button>}
+        </div>)}</div></>}
+        {!folders.length && !notes.length && <div className="xnts-home__empty">{found ? <><strong>Keine Treffer</strong><p>Versuche einen anderen Suchbegriff.</p></> : <><strong>Dieser Ordner ist leer</strong><p>Lege mit „＋ Notiz“ eine Notiz oder mit „＋ Ordner“ einen Unterordner an.</p></>}</div>}
+      </div>
+    </section>;
+  };
   const hits = q.trim() ? nodes.filter((n) => n.name.toLowerCase().includes(q.trim().toLowerCase())) : null;
   const libraryScrollRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -426,6 +519,7 @@ export default function App() {
                 <button role="menuitem" onClick={() => { setLibraryMenu(false); backup(); }}>Backup speichern</button>
                 <button role="menuitem" onClick={() => { setLibraryMenu(false); restoreInput.current?.click(); }}>Backup laden</button>
                 <button role="menuitem" onClick={() => { setLibraryMenu(false); openTutorial("overview"); }}>Hilfe · Visuelle Anleitungen</button>
+                <button role="menuitem" onClick={() => { setLibraryMenu(false); setClassic(false); setHome(true); }}>Startbildschirm verwenden</button>
                 {installPrompt && <button role="menuitem" onClick={() => { setLibraryMenu(false); installApp(); }}>XNTS installieren</button>}
               </div>}
             </div>
@@ -449,17 +543,17 @@ export default function App() {
           </div>
         </aside>
       )}
-      {showLib && entryMenu()}
+      {(showLib || homeVisible) && entryMenu()}
       <Tutorial />
       <main className="flex-1 min-w-0 flex h-screen">
-        {GROUPS_ENABLED && studySpace ? (
+        {homeVisible ? homeScreen() : GROUPS_ENABLED && studySpace ? (
           <StudySpace onBack={() => setStudySpace(false)} darkMode={darkMode} theme={theme} onThemeChange={setTheme} onBackup={backup} onRestore={() => restoreInput.current?.click()} />
         ) : active && byId(active) ? (
-          <NoteCanvas key={active} noteId={active} title={pathOf(active)} libraryOpen={lib} onLibrary={setLib} onFocusChange={onNoteFocus} darkMode={darkMode} theme={theme} onThemeChange={setTheme} onBackup={backup} onRestore={() => restoreInput.current?.click()} />
+          <NoteCanvas key={active} noteId={active} title={pathOf(active)} libraryOpen={classic ? lib : false} onLibrary={classic ? setLib : () => { void flushNote(); setHome(true); }} homeMode={!classic} onOpenGroups={GROUPS_ENABLED ? () => setStudySpace(true) : undefined} onFocusChange={onNoteFocus} darkMode={darkMode} theme={theme} onThemeChange={setTheme} onBackup={backup} onRestore={() => restoreInput.current?.click()} />
         ) : (
           <div className="m-auto text-center text-slate-500 space-y-3">
             <p>Wähle ein Thema oder lege eine Notiz an.</p>
-            {!lib && <Btn on={() => setLib(true)}>Bibliothek öffnen</Btn>}
+            {classic ? !lib && <Btn on={() => setLib(true)}>Bibliothek öffnen</Btn> : <Btn on={() => setHome(true)}>Zum Startbildschirm</Btn>}
           </div>
         )}
       </main>

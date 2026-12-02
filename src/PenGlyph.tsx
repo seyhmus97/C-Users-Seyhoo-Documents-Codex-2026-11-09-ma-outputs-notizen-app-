@@ -1,65 +1,43 @@
 import { useId } from "react";
 import type { PenKind } from "./penTypes";
 
-const INK = "#191923";
-const VIOLET = "#5738df";
-const GOLD = "#f2d548";
+/** Aussehen der Stiftablage (Einstellungen): ganzer Stift in seiner Farbe, helle Keramik mit Farbring oder feine Umrisse. */
+export type PenDesign = "farbe" | "keramik" | "linie";
+export type GlyphKind = PenKind | "tape";
 
-/** The four compact, cutout “Klassisch” pen-head stickers from the XNTS reference. */
-export default function PenGlyph({ kind, color, className = "" }: { kind: PenKind; color: string; className?: string }) {
-  const shadowId = `xnts-pen-cutout-${useId().replace(/:/g, "")}`;
-  const outerShape = kind === "ballpoint"
-    ? "M10 5 H40 V26 H36 L32 44 L28 62 L27 75 Q32 78 31 85 Q30 92 25 92 Q20 92 19 85 Q18 78 23 75 L22 62 L18 44 L14 26 H10 Z"
-    : kind === "fountain"
-      ? "M9 5 Q9 2 12 2 H38 Q41 2 41 5 V24 H38 V35 L34 50 L30 61 L27 77 L25 91 L23 77 L20 61 L16 50 L12 35 V24 H9 Z"
-      : kind === "pencil"
-        ? "M10 5 Q10 2 13 2 H37 Q40 2 40 5 V53 L25 91 L10 53 Z"
-        : "M6 5 Q6 2 10 2 H40 Q44 2 44 5 V27 L40 48 L35 62 L30 72 V84 L25 91 L18 84 V72 L13 62 L8 48 L6 27 Z";
+type Shape = { body: string; wood?: string; metal: string; band?: string; tip: string; shine: string; detail?: string };
+// Gezeichnet mit der Spitze nach unten (0..28 × 0..72) und um (14|54) gedreht: in der Ablage zeigt nur die Spitze nach oben.
+const SHAPES: Record<GlyphKind, Shape> = {
+  ballpoint: { body: "M9.5 6a4.5 4.5 0 0 1 9 0V50H9.5z M9.5 50h9l-3.2 12h-2.6z", metal: "M9.5 44h9v3.5h-9z M17 4h2.2v24H17z", band: "M9.5 40h9v3h-9z", tip: "M12.7 62h2.6l-1.3 5z", shine: "M11 7h1.6v36H11z" },
+  fountain: { body: "M8.5 7a5.5 5.5 0 0 1 11 0V38H8.5z M9.5 42h9l-1.5 6h-6z", metal: "M8.5 38h11v4h-11z M18.4 5h1.8v22h-1.8z", band: "M8.5 33h11v3h-11z", tip: "M10.6 48h6.8L15 64l-1 4.5-1-4.5z", shine: "M10 8h1.8v28H10z", detail: "M14 52v12" },
+  pencil: { body: "M9 4h10v44H9z", wood: "M9 48h10l-3.6 12h-2.8z", metal: "M9 4h10v4H9z", band: "M9 4h10v44H9z", tip: "M12.6 60h2.8L14 66z", shine: "M10.5 9h2v38h-2z", detail: "M14 9v38" },
+  marker: { body: "M7 8a7 4 0 0 1 14 0V44H7z M9 44h10v10H9z", metal: "M7 38h14v3H7z", band: "M7 30h14v6H7z", tip: "M10.5 54h7v5l-7 4z", shine: "M8.6 9h2v28h-2z" },
+  tape: { body: "M3 46a11 11 0 1 0 22 0a11 11 0 1 0-22 0z M9 46a5 5 0 1 1 10 0a5 5 0 1 1-10 0z", metal: "M9 46a5 5 0 1 0 10 0a5 5 0 1 0-10 0z", tip: "M14 35h12v9H14z", shine: "M6 42a8 8 0 0 1 6-6v2a6 6 0 0 0-4.5 4.5z", detail: "M26 35v9" },
+};
 
-  return <svg viewBox="0 0 50 96" className={className} aria-hidden="true" focusable="false">
+/**
+ * Stift in der Ablage: nur die Spitze ragt heraus, Spitze und Farbring zeigen die eigene Farbe des Stifts.
+ * `ink` ist die Farbe der Linienkontur (passend zur hellen oder dunklen Leiste).
+ */
+export default function PenGlyph({ kind, color, className = "", design = "farbe", ink = "#191620" }: { kind: GlyphKind; color: string; className?: string; design?: PenDesign; ink?: string }) {
+  const id = useId().replace(/:/g, "");
+  const s = SHAPES[kind], tape = kind === "tape", line = design === "linie", ceramic = design === "keramik";
+  const tipFill = tape ? "#e7eef8" : color;
+  const bodyFill = tape ? (line ? "none" : "#cfdbea") : ceramic ? `url(#c${id})` : line ? "none" : color;
+  const stroke = line ? ink : ceramic ? "rgb(0 0 0 / 28%)" : "none", sw = line ? 1.3 : ceramic ? 0.6 : 0;
+  return <svg viewBox={tape ? "-6 28 40 62" : "-6 36 40 62"} className={className} aria-hidden="true" focusable="false">
     <defs>
-      <filter id={shadowId} x="-30%" y="-15%" width="160%" height="140%">
-        <feDropShadow dx="0" dy="1" stdDeviation="1" floodColor="#111827" floodOpacity=".25" />
-      </filter>
+      <linearGradient id={`c${id}`} x1="0" x2="1"><stop offset="0" stopColor="#ffffff" /><stop offset=".55" stopColor="#ece8e1" /><stop offset="1" stopColor="#bdb6aa" /></linearGradient>
+      <linearGradient id={`m${id}`} x1="0" x2="1"><stop offset="0" stopColor="#f4f5f7" /><stop offset=".5" stopColor="#a9adb6" /><stop offset="1" stopColor="#e3e5ea" /></linearGradient>
     </defs>
-    <g filter={`url(#${shadowId})`} strokeLinejoin="round" strokeLinecap="round">
-      {/* White sticker edge, transparent outside it, and the original dark contour. */}
-      <path d={outerShape} fill="#fffdf8" stroke="#fffdf8" strokeWidth="7" />
-      <path d={outerShape} fill="#fffdf8" stroke={INK} strokeWidth="2.7" />
-
-      {kind === "ballpoint" && <>
-        <path d="M11 6 H39 V25 H11 Z" fill={VIOLET} stroke={INK} strokeWidth="2.3" />
-        <path d="M11 24 H39 V29 H11 Z" fill={GOLD} stroke={INK} strokeWidth="1.8" />
-        <path d="M15 29 H35 L31 45 L27 63 L26 77 H24 L23 63 L19 45 Z" fill="#fffdf8" stroke={INK} strokeWidth="2.3" />
-        <path d="M20 61 H30 L28 68 H22 Z" fill="#d8d9df" stroke={INK} strokeWidth="1.8" />
-        <circle cx="25" cy="84" r="4" fill={color} stroke={INK} strokeWidth="1.8" />
-      </>}
-
-      {kind === "fountain" && <>
-        <path d="M10 5 Q10 3 12 3 H38 Q40 3 40 5 V20 H10 Z" fill={VIOLET} stroke={INK} strokeWidth="2.3" />
-        <path d="M11 19 H39 V25 H11 Z" fill="#a795ff" stroke={INK} strokeWidth="1.8" />
-        <path d="M13 25 H37 V36 L34 48 H16 L13 36 Z" fill="#25242d" stroke={INK} strokeWidth="2.1" />
-        <path d="M16 47 H34 L31 58 L25 82 L19 58 Z" fill={GOLD} stroke={INK} strokeWidth="2.1" />
-        <circle cx="25" cy="59" r="3" fill={INK} />
-        <path d="M23 78 L25 88 L27 78 Z" fill={color} stroke={INK} strokeWidth="1.4" />
-      </>}
-
-      {kind === "pencil" && <>
-        <path d="M11 5 Q11 3 13 3 H37 Q39 3 39 5 V17 H11 Z" fill={VIOLET} stroke={INK} strokeWidth="2.2" />
-        <path d="M11 17 H39 V25 H11 Z" fill="#a795ff" stroke={INK} strokeWidth="1.8" />
-        <path d="M12 25 H38 V51 L34 56 L30 51 L26 56 L22 51 L18 56 L12 51 Z" fill="#fffdf8" stroke={INK} strokeWidth="2.1" />
-        <path d="M12 51 L17 56 L21 51 L25 56 L29 51 L33 56 L38 51 V62 H12 Z" fill={GOLD} stroke={INK} strokeWidth="1.8" />
-        <path d="M13 62 H37 L25 86 Z" fill="#d8d9df" stroke={INK} strokeWidth="2" />
-        <path d="M22.5 81 L25 90 L27.5 81 Z" fill={color} stroke={INK} strokeWidth="1.3" />
-      </>}
-
-      {kind === "marker" && <>
-        <path d="M7 5 Q7 3 10 3 H40 Q43 3 43 5 V25 H7 Z" fill="#25242d" stroke={INK} strokeWidth="2.2" />
-        <path d="M8 23 H42 V29 H8 Z" fill={GOLD} stroke={INK} strokeWidth="1.8" />
-        <path d="M9 29 H41 L37 49 L32 63 L27 73 V82 L20 88 L17 81 V72 L13 63 L9 49 Z" fill="#ffe97b" stroke={INK} strokeWidth="2.2" />
-        <path d="M13 34 V56" stroke="#fff8cc" strokeWidth="2" />
-        <path d="M18 73 H32 V82 L25 89 L18 82 Z" fill={color} stroke={INK} strokeWidth="1.7" />
-      </>}
+    <g transform={tape ? undefined : "rotate(180 14 54)"} strokeLinejoin="round">
+      <path d={s.body} fill={bodyFill} stroke={stroke} strokeWidth={sw} fillRule="evenodd" />
+      {s.wood && <path d={s.wood} fill={line ? "none" : "#e9cfa6"} stroke={stroke} strokeWidth={sw} />}
+      <path d={s.metal} fill={line ? "none" : ceramic ? `url(#m${id})` : "rgb(255 255 255 / 85%)"} />
+      {s.band && !line && <path d={s.band} fill={tipFill} />}
+      <path d={s.tip} fill={tipFill} />
+      {!line && <path d={s.shine} fill="#fff" fillOpacity={ceramic ? 0.55 : 0.3} />}
+      {s.detail && <path d={s.detail} fill="none" stroke="#1b1822" strokeOpacity={0.45} strokeWidth={0.8} strokeLinecap="round" />}
     </g>
   </svg>;
 }

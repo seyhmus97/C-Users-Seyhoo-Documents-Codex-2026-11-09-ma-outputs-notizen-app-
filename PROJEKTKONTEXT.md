@@ -58,6 +58,20 @@ XNTS steht für Xnotes. Die offizielle Web- und Installationsversion ist derzeit
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.22 (Dezember 2026, aus der freigegebenen Design-Vorlage)
+
+- **Startbildschirm** wie in GoodNotes: Begrüßung, „Weitermachen“, Ordner- und Notizbuch-Kacheln mit Pfad, Suche, ⋯-Menü je Kachel (Umbenennen, Verschieben, Farbe, Löschen). Die bisherige Bibliothek bleibt als „Klassische Bibliothek“ (Einstellungen bzw. ⋯-Menü). Das Haus-Symbol im Editor führt zurück zum Start.
+- **Kopfleiste:** Seitenansicht-Symbol, Zoom (− / % / +, Tippen auf % = Fensterbreite), Fokusmodus, Werkzeuge (neu: Notizzettel, Laserpointer), Mikrofon, Zahnrad. Rückgängig/Wiederholen sitzen links neben dem Papier und wandern mit der Seitenansicht mit; darunter am unteren Rand „Mehr Platz einfügen“ (antippen, auf der Seite nach unten ziehen).
+- **Stiftablage:** nur die Spitzen in der eigenen Farbe jedes Stifts; Aussehen „Farbe / Keramik / Linie“ in den Einstellungen. ＋ = eigener Stift, Stifte verwalten, Farbplätze. Feineinstellung (Feld „2,5 px ⌄“): Strichstärke 0,2–20 px und Stärke je Stift (Druckstärke, beim Bleistift Härte 6H–6B, beim Marker Deckkraft). Beim Marker gibt es keine Strichart.
+- **Tape:** deckt in der Hintergrundfarbe ab (auf PDF-Seiten die häufigste Farbe rund um den Stift), Arten gerade / Drehung / freihand, drei Breiten; darauf kann man weiterschreiben, Radierer und Rückgängig wirken normal.
+- **Laserpointer:** Pointer oder Strich, Spurlänge kurz/mittel/lang (begrenzt nach Länge und Zeit), eigene Ebene, ein Neuzeichnen pro Bildschirmbild; wird nie gespeichert.
+- **Notizzettel:** antippen setzt einen Zettel (4 Farben), verschieben, einklappen, löschen, Rückgängig; wird mit der Notiz gespeichert und gedruckt.
+- **Audioaufnahme:** Mikrofon in der Kopfleiste (Laufzeit wird angezeigt); Aufnahmen lokal in IndexedDB (`audio:<id>`), Liste mit Abspielen/Löschen, im Backup enthalten.
+- **Papier immer weiß** (Standard, abschaltbar): im Dunkelmodus bleiben Notizblätter hell.
+- **Seiten:** ⋯ an jeder Seite öffnet ein Fenster (verschieben, duplizieren, entfernen mit Rückfrage, Rückgängig). ☰ in der Seitenansicht: neue Seite, Platz einfügen, Papiervorlage.
+- **A4-Grenzen** sehen aus wie das Ende eines Blatts und werden je Papierabschnitt gezählt. **Drucken/Export 1:1:** Papier wird genau dort in A4-Seiten getrennt, jede PDF-Seite bleibt eine eigene Seite in ihrer Originalgröße; nichts wird verkleinert. Drucken am PC über den Druckdialog, auf iPad über Teilen → Drucken.
+- Pfeilspitzen haben eine feste, zur Strichbreite passende Größe; Stift- und Radierer-Einstellungen bleiben erhalten; Kritzelradierer braucht weniger Züge; der PDF-Lückengriff braucht auf dem iPad kurzes Halten; Updates werden automatisch übernommen.
+
 ## MINT-/Physiklabor (Testversion, getrennt von der App)
 
 - `src/physik/` enthält den Rechenkern fürs HHN-Physikpraktikum: Rundung und Konsistenz nach Musterbericht, Geräte-Toleranzen (Kontron 4121, Keithley 130A, Benning MM 5-2, MA 2H, ALMEMO 3290-8, EKM 265, Sartorius CPA6202P), Statistik, gewichteter Mittelwert, Fehlerfortpflanzung, gewichtete Ausgleichsrechnung (Fehler wie gnuplot), Gnuplot-Skripte und Versuchs-Rechner X1, M2, O1, S1, S2, W3, A1, E1. Die XNTS-App lädt diese Dateien noch nicht.
@@ -68,7 +82,7 @@ XNTS steht für Xnotes. Die offizielle Web- und Installationsversion ist derzeit
 
 ## Lerngruppen und Infrastruktur
 
-Im Projektcode ist der Gruppen-Prototyp weiterhin vorhanden; der öffentliche Build und die Website schalten ihn ab. Übertragung, gemeinsame Bearbeitung auf mehreren Geräten, Einladungen und verbindliche Rollen brauchen ein Backend mit Echtzeit-Synchronisierung. Gruppenanrufe benötigen zusätzlich Telefonie-Infrastruktur. Diese Funktionen dürfen erst nach eigener Prüfung und Freigabe in die Produktseite und den offiziellen Release aufgenommen werden.
+Im Projektcode ist der Gruppen-Prototyp weiterhin vorhanden; der öffentliche Build und die Website schalten ihn ab. Seit 1.0.22 (nur Ausgabe mit Lerngruppen): „Meine Ebene“ liegt über dem Mitschrieb der Gruppennotiz – der Mitschrieb wird nur gelesen (auf diesem Gerät alle 2,5 s aufgefrischt), beide Ebenen sind einzeln ausblendbar, „Folgen“ wechselt zur übertragenen Notiz, „Hand heben“; Sprach- und Videoanruf sind eine gekennzeichnete Vorschau ohne Verbindung. Bestehende private Kopien bleiben unverändert erhalten. Übertragung, gemeinsame Bearbeitung auf mehreren Geräten, Einladungen und verbindliche Rollen brauchen ein Backend mit Echtzeit-Synchronisierung. Gruppenanrufe benötigen zusätzlich Telefonie-Infrastruktur. Diese Funktionen dürfen erst nach eigener Prüfung und Freigabe in die Produktseite und den offiziellen Release aufgenommen werden.
 
 ## Speicherung und Datenschutz
 

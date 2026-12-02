@@ -37,7 +37,7 @@ export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
   // Zickzack: Umkehrpunkte auf einem gleichmäßig neu abgetasteten Pfad zählen. Früher wurden die Winkel zwischen
   // direkt aufeinanderfolgenden Messpunkten geprüft – der Apple Pencil liefert aber 240 Punkte/s, eine Umkehr verteilt sich
   // auf viele winzige Teilstücke mit flachem Winkel und zählte oft nicht. Man musste deshalb sehr lange kritzeln.
-  const step = Math.max(2.5 * unit, diag / 28);
+  const step = Math.max(3.5 * unit, diag / 24); // etwas gröber: schnelles, unruhiges Kritzeln (Zittern ±1–2 px) verwischt sonst die Umkehrpunkte
   const rs: P[] = [pts[0]];
   let carry = 0;
   for (let i = 1; i < pts.length; i++) {
@@ -73,8 +73,16 @@ export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
   let q0 = Infinity, q1 = -Infinity;
   for (const p of rs) { const q = (p.x - mx) * nx + (p.y - my) * ny; if (q < q0) q0 = q; if (q > q1) q1 = q; }
   const spacing = (q1 - q0) / Math.max(1, sharp);
-  // Ab vier Hin- und Herzügen (drei Umkehrpunkte) über derselben Stelle – wie in GoodNotes
-  const zigzag = length / diag > 2.6 && sharp >= 3 && alternating >= 2 && spacing <= 7.5 * unit;
+  // Wie in GoodNotes reichen wenige schnelle Hin- und Herzüge: drei Züge (zwei Umkehrpunkte), wenn sie dicht übereinander
+  // liegen; vier bis sechs Züge dürfen auch über ein hohes Wort gehen (größerer Abstand). Viele weit auseinanderliegende
+  // Züge sind dagegen eine bewusste Schraffur und bleiben stehen.
+  // Beim Kritzeln laufen die Züge entlang der Hauptrichtung (hin und her). Bei Buchstaben wie „NN“ stehen die Striche
+  // quer dazu – für sie gilt weiterhin der strenge Abstand.
+  let along = 0, segs = 0;
+  for (let i = 1; i < rs.length; i++) { const dx = rs[i].x - rs[i - 1].x, dy = rs[i].y - rs[i - 1].y, l = Math.hypot(dx, dy); if (l > 0) { along += Math.abs((dx * Math.cos(ang) + dy * Math.sin(ang)) / l); segs++; } }
+  const aligned = segs > 0 && along / segs >= 0.75;
+  const maxSpacing = (!aligned ? (sharp >= 3 ? 7.5 : 0) : sharp <= 2 ? 4.5 : sharp <= 5 ? 14 : 7.5) * unit;
+  const zigzag = length / diag > 2.6 && sharp >= 2 && alternating >= 1 && spacing <= maxSpacing;
   const knot = overdraw >= 1.9 && fill >= 0.22 && length / diag >= 4;
   return zigzag || knot ? { bounds: { x0, y0, x1, y1 }, overdraw, fill, zigzag } : null;
 }
@@ -86,13 +94,13 @@ const segDist = (p: P, a: P, b: P) => {
 };
 
 /** Wird ein vorhandener Strich vom Kritzel überdeckt? Er muss berührt werden UND größtenteils im Kritzelbereich liegen –
- *  so löscht ein Kritzel über einem Wort nicht gleich eine lange Linie, die den Bereich nur kreuzt. */
+ *  so löscht ein Kritzel über einem Wort nicht gleich eine lange Linie, die den Bereich nur kreuzt (mind. 35 % des Strichs im Bereich). */
 export function scribbleCovers(scratch: P[], info: ScribbleInfo, target: P[], radius: number): boolean {
   if (!target.length) return false;
   const { x0, y0, x1, y1 } = info.bounds, m = radius;
   let inside = 0;
   for (const p of target) if (p.x >= x0 - m && p.x <= x1 + m && p.y >= y0 - m && p.y <= y1 + m) inside++;
-  if (inside / target.length < 0.5) return false;
+  if (inside / target.length < 0.35) return false; // schon gut ein Drittel unter dem Kritzel genügt (vorher die Hälfte → man musste das ganze Wort zukritzeln)
   const step = Math.max(1, Math.ceil(scratch.length / 220)), tStep = Math.max(1, Math.ceil(target.length / 120));
   for (let j = 0; j < target.length; j += tStep) {
     const q = target[j];

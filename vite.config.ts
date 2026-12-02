@@ -22,7 +22,8 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       VitePWA({
         disable: nativeShell,
-        registerType: "prompt",
+        // Updates ohne Bestätigung übernehmen: Die Home-Bildschirm-App auf dem iPad blieb sonst auf der alten Version hängen.
+        registerType: "autoUpdate",
         includeAssets: [
           "favicon.ico", "icon.svg", "notizraum-logo.svg", "xnts-art-collage.webp", "apple-touch-icon-180x180.png",
           "pwa-64x64.png", "pwa-192x192.png", "pwa-512x512.png", "maskable-icon-512x512.png",
@@ -55,6 +56,7 @@ export default defineConfig(({ mode }) => {
           navigateFallbackDenylist: [/\/app\.html$/, /\/mint-labor\//],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
+          skipWaiting: true,
         },
       }),
     ],
