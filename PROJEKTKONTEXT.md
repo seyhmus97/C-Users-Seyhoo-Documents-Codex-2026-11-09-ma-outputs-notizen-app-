@@ -58,6 +58,13 @@ XNTS steht für Xnotes. Die offizielle Web- und Installationsversion ist derzeit
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.23 (Dezember 2026, Feinschliff iPad)
+
+- Handschrift: ruhige Live-Glättung wie in früheren Versionen, minimal stärker; nach dem Absetzen wird der Strich zusätzlich leicht geglättet.
+- Glätten durch Halten greift auch, wenn das iPad den Stiftkontakt beim Stillhalten abbricht.
+- Radierer zeichnet nur den betroffenen Bereich neu (flüssiger); Laser ohne Verzögerung mit weichem Leuchten; Tape als genaues Rechteck für einzelne Buchstaben.
+- Kopfleiste passt im iPad-Hochformat in eine Zeile; Seitenmenü öffnet an der richtigen Stelle.
+
 ### Version 1.0.22 (Dezember 2026, aus der freigegebenen Design-Vorlage)
 
 - **Startbildschirm** wie in GoodNotes: Begrüßung, „Weitermachen“, Ordner- und Notizbuch-Kacheln mit Pfad, Suche, ⋯-Menü je Kachel (Umbenennen, Verschieben, Farbe, Löschen). Die bisherige Bibliothek bleibt als „Klassische Bibliothek“ (Einstellungen bzw. ⋯-Menü). Das Haus-Symbol im Editor führt zurück zum Start.

@@ -2335,3 +2335,7 @@ select {
 .xnts-pop--menu .xnts-pop__row { display: grid; justify-items: start; gap: 1px; text-align: left; }
 .xnts-pop--menu .xnts-pop__row small { font-size: 11px; opacity: .65; }
 .xnts-pop--pages label.xnts-pop__row { display: flex; align-items: center; justify-content: space-between; }
+.xnts-pop--pages { left: 0; right: auto; z-index: 40; }
+/* Kopfleiste auf schmalen Bildschirmen (iPad hochkant): Titel ausblenden, Zoom nur als %-Feld (Fingerzoom bleibt) */
+@media (max-width: 1100px) { .notiz-workspace .notiz-toolbar :is(.notiz-toolbar__title, .notiz-toolbar__saved) { display: none; } }
+@media (max-width: 900px) { .xnts-zoom > button:not(.xnts-zoom__value) { display: none; } .xnts-zoom__value { min-width: 46px !important; } }

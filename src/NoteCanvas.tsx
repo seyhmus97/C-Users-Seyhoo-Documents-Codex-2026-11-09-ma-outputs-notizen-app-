@@ -22,7 +22,7 @@ import { analyzeCircuitStrokes, type CircuitAnalysis } from "./circuitRecognitio
 import { junctionPoints, recognizeSymbols, type SymbolInput } from "./circuitSymbols";
 import type { PenKind } from "./penTypes";
 import { extendCollinearLine, lineAngleDegrees, snapRadians, snapToAngle, straightLineSpan } from "./lineGeometry";
-import { adjustPressure, createInkFilter, filterInk, fountainTaper, inkWidth, pencilLook, recognizePolyline, smoothStroke, trimHoldTail, type PolylineOptions } from "./inkEngine";
+import { adjustPressure, createInkFilter, filterInk, fountainTaper, inkWidth, pencilLook, recognizePolyline, smoothInk, smoothStroke, stabilize, trimHoldTail, type PolylineOptions } from "./inkEngine";
 import { straightenWire, tidyCircuit, type TidyItem } from "./circuitTidy";
 import { scribbleCovers, scribbleCoversRect, scribbleInfo, shouldAttemptScribbleErase } from "./scribble";
 
@@ -41,7 +41,7 @@ const loadPdfJs = (): Promise<PdfJsModule> => {
 const HL_OPACITY_LIGHT = 0.38, HL_OPACITY_DARK = 0.4;
 const PAGE_W = 794, MIN_GAP = 16, SPACE_STEP = 200, TAIL_GROW = 1200, MIN_Z = 0.4, MAX_Z = 4;
 type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "line" | "text" | "tape" | "laser" | "sticky" | "space";
-type TapeMode = "gerade" | "drehung" | "freihand";
+type TapeMode = "rechteck" | "gerade" | "drehung" | "freihand";
 type Shape = "rect" | "square" | "ellipse" | "circle" | "triangle" | "diamond" | "pentagon" | "star" | "axes" | "line" | "arrow";
 type Tpl = "blank" | "lined" | "grid" | "dots";
 type LineStyle = "solid" | "dashed" | "fineDashed" | "dotted" | "arrow" | "dashedArrow" | "dottedArrow";
@@ -816,7 +816,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const rawBeforeSmartSnap = useRef<Stroke | null>(null);
   const gestureOn = useRef(false);                 // Stift/Maus berührt gerade die Fläche
   const gTool = useRef<Tool>("pen");               // Werkzeug DIESER Geste (Stiftrückseite → Radierer, Seitentaste → Lasso/Radierer)
-  const eraserHover = useRef(false);               // Radierkreis zeigen, auch wenn das Stift-Werkzeug gewählt ist
+  const eraserHover = useRef(false);
+  // Radieren ohne Ruckeln: nur der betroffene Bereich wird neu gezeichnet (statt der ganzen großen Tinten-Ebene)
+  const eraseDirty = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const eraseFast = useRef(false), lastFullKey = useRef(""), lastFullBlocks = useRef<unknown>(null);
+  const ringRect = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);               // Radierkreis zeigen, auch wenn das Stift-Werkzeug gewählt ist
   const eraseLast = useRef<{ x: number; y: number } | null>(null);  // letzte Radierposition (schnelle Bewegungen lückenlos radieren)
   const holdAnchor = useRef<{ x: number; y: number } | null>(null); // Bildschirmposition, an der der Stift gerade ruht
   const snapInfo = useRef<{ line: boolean; x: number; y: number; base?: Pt[]; cx?: number; cy?: number; d0?: number; scale?: number } | null>(null); // Form wurde durch Halten geglättet; base/cx/cy/d0: Größe per Stiftabstand zur Formmitte
@@ -837,8 +841,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const [lineToolStyle, setLineToolStyle] = useState<LineStyle>(() => readJson("xnts-line-style", (v) => LINE_STYLES.some((l) => l.id === v), "arrow" as LineStyle));
   const [shapeFill, setShapeFill] = useState(() => readJson("xnts-shape-fill", (v) => typeof v === "boolean", false));
   // Neue Werkzeuge (Vorlage „Startbildschirm, neue Werkzeuge“): Tape, Laser, Notizzettel – Einstellungen bleiben gespeichert
-  const [tapeMode, setTapeMode] = useState<TapeMode>(() => readJson("xnts-tape-mode", (v) => v === "gerade" || v === "drehung" || v === "freihand", "gerade" as TapeMode));
-  const [tapeSize, setTapeSize] = useState(() => readJson("xnts-tape-size", isNum(6, 60), 18));
+  const [tapeMode, setTapeMode] = useState<TapeMode>(() => readJson("xnts-tape-mode", (v) => v === "rechteck" || v === "gerade" || v === "drehung" || v === "freihand", "rechteck" as TapeMode));
+  const [tapeSize, setTapeSize] = useState(() => readJson("xnts-tape-size", isNum(4, 60), 12));
+  const tapeStart = useRef<{ x: number; y: number } | null>(null);
   const [laserMode, setLaserMode] = useState<"punkt" | "strich">(() => readJson("xnts-laser-mode", (v) => v === "punkt" || v === "strich", "punkt" as "punkt" | "strich"));
   const [laserLen, setLaserLen] = useState<"kurz" | "mittel" | "lang">(() => readJson("xnts-laser-len", (v) => v === "kurz" || v === "mittel" || v === "lang", "mittel" as "kurz" | "mittel" | "lang"));
   const [penDesign, setPenDesign] = useState<PenDesign>(() => readJson("xnts-pen-design", (v) => v === "farbe" || v === "keramik" || v === "linie", "farbe" as PenDesign));
@@ -1026,13 +1031,25 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       flash(analysis ? `Schaltbild erkannt: ${analysis.summary}` : "Keine Leitung oder Grundform in der Auswahl erkannt");
     }
   };
-  const HOLD_MS = 500;   // Haltezeit bis zum Glätten
-  const HOLD_RADIUS = 6; // Bildschirm-px: so weit darf der Stift beim „Halten“ zittern
+  /** Glättung beim Schreiben: etwas kräftiger als der Regler-Wert (Standard 50 % → ruhige, stabile Schrift ohne spürbare Verzögerung) */
+  const liveSmooth = () => Math.min(1, inkSmoothingRef.current * 1.25);
+  const HOLD_MS = 450;    // Haltezeit bis zum Glätten (Stift bleibt unten)
+  const HOLD_UP_MS = 380; // Stift so lange ruhig gehalten und dann abgesetzt – zählt ebenfalls als „Halten“
+  const HOLD_RADIUS = 6;  // Bildschirm-px: so weit darf der Stift beim „Halten“ zittern
+  const holdAt = useRef(0); // Zeitpunkt der letzten echten Bewegung (Bezugspunkt fürs Halten)
   const cancelSmartHold = () => { if (smartHoldTimer.current) clearTimeout(smartHoldTimer.current); smartHoldTimer.current = undefined; };
   const armSmartHold = () => {
     if (!smartShapesEnabled) return;
     cancelSmartHold();
-    smartHoldTimer.current = setTimeout(() => {
+    smartHoldTimer.current = setTimeout(applySmartHold, HOLD_MS);
+  };
+  /**
+   * Glätten durch Halten. Läuft nach HOLD_MS ruhigem Halten – und zusätzlich beim Absetzen, wenn der Stift davor
+   * ruhig lag: iPadOS bricht einen lange ruhenden Apple-Pencil-Kontakt teils ab (pointercancel), bevor der Timer feuert.
+   */
+  function applySmartHold() {
+    {
+      smartHoldTimer.current = undefined;
       const current = cur.current;
       if (!current || current.tool !== "pen" || snapInfo.current) return;
       // Zittern am Strichende (Stift ruht) zählt nicht zur Form
@@ -1053,13 +1070,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       }
       flash(isLine ? "Linie geglättet · Stift weiterziehen ändert Winkel und Länge" : "Form geglättet · Stift zur Mitte oder nach außen bewegen ändert die Größe");
       schedule();
-    }, HOLD_MS);
-  };
+    }
+  }
   /** Der Halte-Timer läuft nur neu an, wenn sich der Stift wirklich wegbewegt – Zittern beim Stillhalten setzt ihn nicht zurück. */
   const noteHoldPosition = (cx: number, cy: number) => {
     const a = holdAnchor.current;
     if (a && Math.hypot(cx - a.x, cy - a.y) <= HOLD_RADIUS) return;
-    holdAnchor.current = { x: cx, y: cy };
+    holdAnchor.current = { x: cx, y: cy }; holdAt.current = performance.now();
     armSmartHold();
   };
 
@@ -1439,6 +1456,37 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     };
     // Bildschirm → Ebene: Ebenen-Pixel (u, v) entspricht der Ausschnitt-Position (u + left − scrollLeft, v + top − scrollTop)
     const shiftX = sc.scrollLeft - left, shiftY = sc.scrollTop - top0;
+    const viewKey = `${Math.round(cw * dpr)}x${Math.round(ch * dpr)}|${left},${top0}|${sc.scrollLeft},${sc.scrollTop}|${z}|${offX()}|${paperDark}|${underlayVer.current}|${underlayShownRef.current}|${ownHiddenRef.current}|${tool}`;
+    const fastErase = eraseFast.current && !lv && !cur.current && !xf.current && !drag.current && !sel.current.size && !paperDark && !lasso.current
+      && lastFullKey.current === viewKey && lastFullBlocks.current === blocksRef.current && cv.width === Math.round(cw * dpr) && performance.now() >= eraserPreviewUntil.current;
+    eraseFast.current = false;
+    if (fastErase) {
+      const r = eraseR(), pad = 3 / z, hv = (tool === "eraser" || eraserHover.current) ? hover.current : null;
+      const rects = [eraseDirty.current, ringRect.current, hv ? { x0: hv.x - r, y0: hv.y - r, x1: hv.x + r, y1: hv.y + r } : null].filter(Boolean) as { x0: number; y0: number; x1: number; y1: number }[];
+      eraseDirty.current = null;
+      if (!rects.length) return;
+      const R = { x0: Math.min(...rects.map((q) => q.x0)) - pad, y0: Math.min(...rects.map((q) => q.y0)) - pad, x1: Math.max(...rects.map((q) => q.x1)) + pad, y1: Math.max(...rects.map((q) => q.y1)) + pad };
+      const prep = (c: CanvasRenderingContext2D) => {
+        c.setTransform(dpr, 0, 0, dpr, 0, 0); c.translate(shiftX, shiftY); c.translate(offX() - sc.scrollLeft, -sc.scrollTop); c.scale(z, z);
+        c.save(); c.beginPath(); c.rect(R.x0, R.y0, R.x1 - R.x0, R.y1 - R.y0); c.clip(); c.clearRect(R.x0, R.y0, R.x1 - R.x0, R.y1 - R.y0);
+      };
+      const ctx = cv.getContext("2d")!, hl = hlLightRef.current?.getContext("2d") ?? null;
+      prep(ctx); if (hl) prep(hl);
+      const near = (s: Stroke) => {
+        const t = topsRef.current[s.blockId];
+        if (t === undefined) return false;
+        const bb = bbox(s), m = s.tape ? s.size : s.tool === "highlighter" ? s.size * 2.5 : s.size * 2;
+        return !(t + bb.y1 + m < R.y0 || t + bb.y0 - m > R.y1 || bb.x1 + m < R.x0 || bb.x0 - m > R.x1);
+      };
+      const one = (s: Stroke) => { if (!near(s)) return; if (s.tool === "highlighter") { if (hl) paint(hl, s, 0, 0, s.color, true, true, 1); } else paintAdaptive(ctx, s); };
+      if (underlayShownRef.current && underlayRef.current) underlayRef.current.strokes.forEach(one);
+      if (!ownHiddenRef.current) strokes.current.forEach(one);
+      ctx.restore(); hl?.restore();
+      if (hv) { ctx.setLineDash([]); ctx.strokeStyle = "#64748b"; ctx.lineWidth = 1 / z; ctx.beginPath(); ctx.arc(hv.x, hv.y, r, 0, 7); ctx.stroke(); ringRect.current = { x0: hv.x - r - 2 / z, y0: hv.y - r - 2 / z, x1: hv.x + r + 2 / z, y1: hv.y + r + 2 / z }; }
+      else ringRect.current = null;
+      return;
+    }
+    eraseDirty.current = null;
     inkOrigin.current = { left, top: top0 };
     place(cv);
     const ctx = cv.getContext("2d")!;
@@ -1516,7 +1564,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       // zwischen Stiftspitze und Tinte. Gespeichert wird ausschließlich, was der Stift wirklich gezeichnet hat.
       const pred = predicted.current, withPred = pred && pred.length && live.tool === "pen" && !snapInfo.current ? live.pts.concat(pred) : live.pts;
       // Live dieselbe Glättung wie beim Speichern; die Stiftspitze (letzter Punkt) bleibt exakt am Stift
-      const shown = !live.raw && !snapInfo.current && inkSmoothingRef.current > 0 ? { ...live, pts: smoothStroke(withPred, inkSmoothingRef.current, 1 / z) } : withPred === live.pts ? live : { ...live, pts: withPred };
+      const shown = withPred === live.pts ? live : { ...live, pts: withPred };
       if (shown.tool === "highlighter") paintHl(shown); else paintAdaptive(ctx, shown);
     }
     for (const t of textFields.current) if (sel.current.has(t.id)) {
@@ -1563,7 +1611,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       ctx.setLineDash([]); ctx.fillStyle = "rgba(100,116,139,.14)"; ctx.strokeStyle = "#64748b"; ctx.lineWidth = 1.5 / z;
       ctx.beginPath(); ctx.arc(vx, vy, r, 0, 7); ctx.fill(); ctx.stroke();
     } else if ((tool === "eraser" || eraserHover.current) && hover.current) { ctx.setLineDash([]); ctx.strokeStyle = "#64748b"; ctx.beginPath(); ctx.arc(hover.current.x, hover.current.y, eraseR(), 0, 7); ctx.stroke(); }
+    ringRect.current = (tool === "eraser" || eraserHover.current) && hover.current ? { x0: hover.current.x - eraseR() - 2 / z, y0: hover.current.y - eraseR() - 2 / z, x1: hover.current.x + eraseR() + 2 / z, y1: hover.current.y + eraseR() + 2 / z } : null;
     ctx.restore();
+    lastFullKey.current = viewKey; lastFullBlocks.current = blocksRef.current;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tool, size, paperDark, pressureSensitivity, eraserSize]);
   const schedule = useCallback(() => {
@@ -1753,6 +1803,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     for (let k = 0; k < cnt; k++) {
       const s = list[k], top = topsRef.current[s.blockId] ?? 0, bb = bbox(s), m = r + s.size * 3;
       if (d.x < bb.x0 - m || d.x > bb.x1 + m || d.y - top < bb.y0 - m || d.y - top > bb.y1 + m || !strokeHit(s, top, d.x, d.y, r, step)) { out.push(s); continue; }
+      const dm = s.tape ? s.size : s.tool === "highlighter" ? s.size * 2.5 : s.size * 2, e0 = eraseDirty.current; // dieser Bereich wird neu gezeichnet
+      eraseDirty.current = { x0: Math.min(e0?.x0 ?? 1e9, bb.x0 - dm), y0: Math.min(e0?.y0 ?? 1e9, top + bb.y0 - dm), x1: Math.max(e0?.x1 ?? -1e9, bb.x1 + dm), y1: Math.max(e0?.y1 ?? -1e9, top + bb.y1 + dm) };
       if (eraseMode === "pixel") cutStroke(s, top, d.x, d.y, r, step, out);
     }
     strokes.current = out;
@@ -2016,6 +2068,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const laserPts = useRef<{ x: number; y: number; t: number }[]>([]);
   const laserDot = useRef<{ x: number; y: number; t: number } | null>(null);
   const laserRaf = useRef(0), laserDown = useRef(false);
+  const laserTip = useRef<{ x: number; y: number; t: number } | null>(null);
   const laserFrame = () => {
     laserRaf.current = 0;
     const cv = laserCv.current;
@@ -2027,26 +2080,41 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, r.width, r.height);
     const now = performance.now(), [maxLen, ms] = ({ kurz: [110, 400], mittel: [240, 800], lang: [480, 1500] } as const)[laserLenRef.current];
     let keep = false;
+    const tip = laserTip.current && now - laserTip.current.t < 60 ? laserTip.current : null; // vorhergesagte Stiftspitze (nur Anzeige)
     if (laserModeRef.current === "strich") {
       let pts = laserPts.current.filter((p) => now - p.t < ms), len = 0;
       for (let i = pts.length - 1; i > 0; i--) { len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y); if (len > maxLen) { pts = pts.slice(i); break; } }
       laserPts.current = pts;
-      if (pts.length > 1) {
+      const P = tip && laserDown.current && pts.length ? [...pts, tip] : pts;
+      if (P.length > 1) { // weiche Kurve, zum Ende hin dünner und blasser – leuchtet wie ein echter Laser
         c.lineCap = c.lineJoin = "round";
-        for (const [w, ink] of [[12, "rgba(255,59,48,0.32)"], [4, "#ff3b30"]] as const) {
-          c.lineWidth = w; c.strokeStyle = ink; c.beginPath(); c.moveTo(pts[0].x, pts[0].y);
-          for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y);
-          c.stroke();
+        const n = P.length;
+        const path = (from: number) => { // weiche Kurve durch die Mittelpunkte, ab Anteil „from“ der Spur bis zur Spitze
+          const i0 = Math.min(n - 2, Math.floor(from * (n - 1)));
+          c.beginPath(); c.moveTo(P[i0].x, P[i0].y);
+          for (let i = i0 + 1; i < n - 1; i++) c.quadraticCurveTo(P[i].x, P[i].y, (P[i].x + P[i + 1].x) / 2, (P[i].y + P[i + 1].y) / 2);
+          c.lineTo(P[n - 1].x, P[n - 1].y);
+        };
+        // mehrere durchgehende Lagen: breites Leuchten → roter Strahl → heller Kern; zur Spitze hin kräftiger (keine Perlen an den Stößen)
+        const passes: [number, number, number, string, number][] = [[0, 12, 0.16, "#ff2d20", 18], [0.35, 7, 0.3, "#ff3b30", 10], [0, 3.2, 0.85, "#ff3b30", 0], [0.5, 4.2, 0.95, "#ff4b3e", 6], [0.7, 1.6, 1, "#fff4f2", 0]];
+        for (const [from, wdt, alpha, ink, blur] of passes) {
+          c.save(); c.globalAlpha = alpha; c.lineWidth = wdt; c.strokeStyle = ink;
+          if (blur) { c.shadowColor = "rgba(255,40,30,0.85)"; c.shadowBlur = blur; }
+          path(from); c.stroke(); c.restore();
         }
         keep = true;
       }
     }
-    const d = laserDot.current;
-    if (d && now - d.t < 2500) {
-      const g = c.createRadialGradient(d.x, d.y, 0, d.x, d.y, 18);
-      g.addColorStop(0, "rgba(255,59,48,0.55)"); g.addColorStop(1, "rgba(255,59,48,0)");
-      c.fillStyle = g; c.beginPath(); c.arc(d.x, d.y, 18, 0, 7); c.fill();
-      c.fillStyle = "#ff3b30"; c.beginPath(); c.arc(d.x, d.y, 6, 0, 7); c.fill();
+    const d0 = laserDot.current, d = d0 && tip && laserDown.current ? tip : d0, idle = d0 ? now - d0.t : 1e9;
+    if (d && idle < 2600) { // Punkt: weißer Kern, roter Leuchtring; verblasst sanft, wenn der Stift ruht
+      const fade = idle < 1800 ? 1 : Math.max(0, 1 - (idle - 1800) / 800);
+      c.globalAlpha = fade;
+      const g = c.createRadialGradient(d.x, d.y, 0, d.x, d.y, 22);
+      g.addColorStop(0, "rgba(255,70,50,0.65)"); g.addColorStop(0.45, "rgba(255,40,30,0.28)"); g.addColorStop(1, "rgba(255,40,30,0)");
+      c.fillStyle = g; c.beginPath(); c.arc(d.x, d.y, 22, 0, 7); c.fill();
+      c.fillStyle = "#ff3b30"; c.beginPath(); c.arc(d.x, d.y, 6.5, 0, 7); c.fill();
+      c.fillStyle = "#fff6f4"; c.beginPath(); c.arc(d.x, d.y, 2.6, 0, 7); c.fill();
+      c.globalAlpha = 1;
       keep = true;
     }
     if (keep) laserRaf.current = requestAnimationFrame(laserFrame);
@@ -2056,7 +2124,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     if (!cv) return;
     const r = cv.getBoundingClientRect(), now = performance.now();
     const list = e.nativeEvent.getCoalescedEvents?.(), evs = list && list.length ? list : [e.nativeEvent];
-    for (const ev of evs) { const p = { x: ev.clientX - r.left, y: ev.clientY - r.top, t: now }; laserDot.current = p; if (trail) laserPts.current.push(p); }
+    for (const ev of evs) {
+      const p = { x: ev.clientX - r.left, y: ev.clientY - r.top, t: now }, l = laserPts.current[laserPts.current.length - 1];
+      laserDot.current = p;
+      if (trail && (!l || Math.hypot(p.x - l.x, p.y - l.y) >= 1.5)) laserPts.current.push(p);
+    }
+    const pe = e.nativeEvent.getPredictedEvents?.(), pv = pe && pe.length ? pe[Math.min(pe.length - 1, 1)] : null; // Laser hinkt nicht hinterher
+    laserTip.current = pv ? { x: pv.clientX - r.left, y: pv.clientY - r.top, t: now } : null;
     if (!laserRaf.current) laserRaf.current = requestAnimationFrame(laserFrame);
   };
   useEffect(() => () => cancelAnimationFrame(laserRaf.current), []);
@@ -2205,12 +2279,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     if (useTool === "space") { const b = blockAt(d.y); spaceDrag.current = { blockId: b.id, relY: d.y - topsRef.current[b.id], absY: d.y, y0: e.clientY, dy: 0 }; setSpacePreview({ top: d.y, h: 0 }); return; }
     if (useTool === "tape") {
       const b = blockAt(d.y);
-      cur.current = { id: uid(), blockId: b.id, tool: "pen", color: sampleBackground(e.clientX, e.clientY, d.y), size: tapeSize, penKind: "ballpoint", tape: tapeMode, raw: tapeMode !== "freihand" || undefined, pts: [{ x: d.x, y: d.y - topsRef.current[b.id], p: 0.5 }] };
+      tapeStart.current = { x: d.x, y: d.y - topsRef.current[b.id] };
+      cur.current = { id: uid(), blockId: b.id, tool: "pen", color: sampleBackground(e.clientX, e.clientY, d.y), size: tapeMode === "rechteck" ? 1 : tapeSize, penKind: "ballpoint", tape: tapeMode, raw: tapeMode !== "freihand" || undefined, pts: [{ x: d.x, y: d.y - topsRef.current[b.id], p: 0.5 }] };
       schedule(); return;
     }
     if (useTool === "pen" || useTool === "highlighter") {
       cancelSmartHold(); rawBeforeSmartSnap.current = null; snapInfo.current = null;
-      holdAnchor.current = { x: e.clientX, y: e.clientY };
+      holdAnchor.current = { x: e.clientX, y: e.clientY }; holdAt.current = performance.now();
       const b = blockAt(d.y);
       const strokeTool = activePen.kind === "marker" ? "highlighter" : useTool;
       cur.current = { id: uid(), blockId: b.id, tool: strokeTool, color, size, penKind: activePen.kind, lineStyle, ...(activePen.strength !== undefined && activePen.strength !== 50 ? { st: activePen.strength } : {}), pts: [{ x: d.x, y: d.y - topsRef.current[b.id], p: e.pointerType === "pen" && e.pressure > 0 ? e.pressure : 0.5 }] };
@@ -2255,7 +2330,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     hover.current = toDoc(e.clientX, e.clientY);
     if (!pressed) {
       const tailNear = e.pointerType === "pen" && (e.buttons & 32) !== 0; // umgedrehter Stift schwebt über der Fläche
-      if (tool === "eraser" || tailNear || eraserHover.current) { eraserHover.current = tailNear; schedule(); }
+      if (tool === "eraser" || tailNear || eraserHover.current) { const was = eraserHover.current; eraserHover.current = tailNear; eraseFast.current = was === tailNear; schedule(); }
       return;
     }
     const activeTool = gTool.current;
@@ -2266,7 +2341,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       if (spaceDrag.current) { const sd = spaceDrag.current; sd.dy = Math.max(0, (ev.clientY - sd.y0) / zoomRef.current); setSpacePreview({ top: sd.absY, h: sd.dy }); continue; }
       if (cur.current?.tape) { // Tape: gerade = waagerechter Streifen, Drehung = gerader Streifen im gezogenen Winkel, Freihand = folgt der Bahn
         const c = cur.current, q = { x: d.x, y: d.y - (topsRef.current[c.blockId] ?? 0), p: 0.5 }, a = c.pts[0];
-        if (c.tape === "freihand") { const l = c.pts[c.pts.length - 1]; if (Math.hypot(q.x - l.x, q.y - l.y) >= 1.5 / zoomRef.current) c.pts.push(q); }
+        if (c.tape === "rechteck") { // genau aufziehen: von Ecke zu Ecke – deckt z. B. einen einzelnen Buchstaben exakt ab
+          const s0 = tapeStart.current ?? a, x0 = Math.min(s0.x, q.x), x1 = Math.max(s0.x, q.x), y0 = Math.min(s0.y, q.y), y1 = Math.max(s0.y, q.y), ym = (y0 + y1) / 2;
+          c.pts = [{ x: x0, y: ym, p: 0.5 }, { x: Math.max(x1, x0 + 0.5), y: ym, p: 0.5 }]; c.size = Math.max(1, y1 - y0);
+        }
+        else if (c.tape === "freihand") { const l = c.pts[c.pts.length - 1]; if (Math.hypot(q.x - l.x, q.y - l.y) >= 1.5 / zoomRef.current) c.pts.push(q); }
         else c.pts = [a, c.tape === "gerade" ? { ...q, y: a.y } : q];
         growTail(d.y); continue;
       }
@@ -2297,7 +2376,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         }
         const pts = cur.current.pts, last = pts[pts.length - 1], ly = d.y - topsRef.current[cur.current.blockId], md = MIN_DIST / zoomRef.current;
         // Stabilisierung je nach Tempo: langsame Züge werden ruhig (kein Wackeln), schnelle Schrift bleibt direkt am Stift
-        const f = filterInk(inkFilter.current, d.x, ly, ev.timeStamp, inkSmoothingRef.current, zoomRef.current);
+        // Ruhige Handschrift wie früher: fester Tiefpass je Punkt (die Linie folgt dem Stift weich, ohne Zittern)
+        const f = inkSmoothingRef.current > 0 ? stabilize(last, { x: d.x, y: ly }, liveSmooth()) : { x: d.x, y: ly };
         const ddx = f.x - last.x, ddy = f.y - last.y;
         if (ddx * ddx + ddy * ddy >= md * md) { // Mikro-Zittern überspringen
           const rawP = e.pointerType === "pen" ? (ev.pressure > 0 ? ev.pressure : last.p) : 0.5;
@@ -2318,7 +2398,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       } else if (activeTool === "eraser") { // zwischen zwei Ereignissen in kleinen Schritten radieren, damit schnelle Züge nichts überspringen
         const from = eraseLast.current ?? d, dist = Math.hypot(d.x - from.x, d.y - from.y), steps = Math.max(1, Math.ceil(dist / Math.max(2, eraseR() * 0.6)));
         for (let k = 1; k <= steps; k++) erase({ x: from.x + ((d.x - from.x) * k) / steps, y: from.y + ((d.y - from.y) * k) / steps });
-        eraseLast.current = d;
+        eraseLast.current = d; eraseFast.current = true;
       }
       else if (lasso.current) lasso.current.push(d);
       else if (xf.current) {
@@ -2334,7 +2414,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       const pe = e.nativeEvent.getPredictedEvents?.();
       if (pe && pe.length) {
         const fc = { ...inkFilter.current }, top = topsRef.current[live.blockId] ?? 0, lp = live.pts[live.pts.length - 1].p;
-        predicted.current = pe.slice(0, 4).map((pv) => { const d = toDoc(pv.clientX, pv.clientY), q = filterInk(fc, d.x, d.y - top, pv.timeStamp, inkSmoothingRef.current, zoomRef.current); return { x: q.x, y: q.y, p: lp }; });
+        let prev: { x: number; y: number } = live.pts[live.pts.length - 1]; void fc;
+        predicted.current = pe.slice(0, 3).map((pv) => { const d = toDoc(pv.clientX, pv.clientY), q = inkSmoothingRef.current > 0 ? stabilize(prev, { x: d.x, y: d.y - top }, liveSmooth()) : { x: d.x, y: d.y - top }; prev = q; return { x: q.x, y: q.y, p: lp }; });
       } else predicted.current = null;
     }
     if ((xf.current || drag.current) && textFields.current.some((t) => sel.current.has(t.id))) bump(); // Textfeld-Vorschau
@@ -2352,10 +2433,12 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     }
     if (cur.current?.tape) {
       const t = cur.current; cur.current = null; gestureOn.current = false;
-      const long = t.pts.length > 1 && Math.hypot(t.pts[t.pts.length - 1].x - t.pts[0].x, t.pts[t.pts.length - 1].y - t.pts[0].y) > 3;
+      const long = t.pts.length > 1 && Math.hypot(t.pts[t.pts.length - 1].x - t.pts[0].x, t.pts[t.pts.length - 1].y - t.pts[0].y) > 2 && (t.tape !== "rechteck" || t.size >= 2);
       if (long) { strokes.current = [...strokes.current, t.tape === "freihand" && t.pts.length > 3 ? { ...t, pts: smoothStroke(t.pts, 0.6, 1 / zoomRef.current) } : t]; pushHist(before.current); }
       bump(); schedule(); return;
     }
+    // Ruhig gehalten und dann abgesetzt (oder iPadOS hat den ruhenden Stift abgebrochen): jetzt glätten
+    if (smartHoldTimer.current && cur.current && !snapInfo.current && performance.now() - holdAt.current >= HOLD_UP_MS) applySmartHold();
     cancelSmartHold();
     if (!gestureOn.current) return; // z. B. rechte Maustaste: es lief keine Geste
     const usedTool = gTool.current;
@@ -2371,7 +2454,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         if (e.type !== "pointercancel" && gap >= MIN_DIST / zoomRef.current && gap < 40 / zoomRef.current) stroke.pts.push({ x: d.x, y: ly, p: last.p });
         // … und den fertigen Strich nachglätten (Start, Ende und Ecken bleiben erhalten)
         // Dieselbe Glättung wie in der Live-Anzeige (draw) → der Strich springt beim Absetzen nicht
-        if (inkSmoothingRef.current > 0) stroke = { ...stroke, pts: smoothStroke(stroke.pts, inkSmoothingRef.current, 1 / zoomRef.current) };
+        if (inkSmoothingRef.current > 0) stroke = { ...stroke, pts: smoothInk(stroke.pts, Math.min(1, inkSmoothingRef.current + 0.15), 1 / zoomRef.current) };
       }
       snapInfo.current = null;
       const finalStroke = !stroke.raw && hasArrow(stroke.lineStyle) && stroke.pts.length > 1
@@ -3365,13 +3448,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       {penTray}
       <CtxSep />
       <div className="xnts-ctx__seg" role="group" aria-label="Tape-Art">
-        {([["gerade", "Gerade: waagerechte, saubere Streifen", "M1 3h16v6H1z"], ["drehung", "Drehung: gerader Streifen im gezogenen Winkel", "M1 5l16-4v6L1 11z"], ["freihand", "Freihand: folgt der gezeichneten Bahn", "M1 4q4-3 8 0t8 0v5q-4 3-8 0t-8 0z"]] as const).map(([id, tip, d]) =>
+        {([["rechteck", "Rechteck: von Ecke zu Ecke aufziehen – deckt genau ab, z. B. einen einzelnen Buchstaben", "M3 2h12v8H3z"], ["gerade", "Gerade: waagerechte, saubere Streifen", "M1 3h16v6H1z"], ["drehung", "Drehung: gerader Streifen im gezogenen Winkel", "M1 5l16-4v6L1 11z"], ["freihand", "Freihand: folgt der gezeichneten Bahn", "M1 4q4-3 8 0t8 0v5q-4 3-8 0t-8 0z"]] as const).map(([id, tip, d]) =>
           <button key={id} type="button" aria-pressed={tapeMode === id} title={tip} aria-label={tip} onClick={() => setTapeMode(id)}><svg aria-hidden="true" width="20" height="13" viewBox="0 0 18 12"><path d={d} fill="#9fb4d1" stroke="currentColor" strokeWidth="1" /></svg></button>)}
       </div>
       <CtxSep />
-      <div className="xnts-ctx__group" role="group" aria-label="Tape-Breite">
-        {([["schmal", 12], ["mittel", 18], ["breit", 28]] as const).map(([l, v]) => <button key={l} type="button" className="xnts-ctx__size" aria-pressed={tapeSize === v} title={`Tape ${l}`} aria-label={`Tape ${l}`} onClick={() => setTapeSize(v)}><span style={{ width: 22, height: Math.round(v / 2.4), borderRadius: 2, background: "#9fb4d1" }} /></button>)}
-      </div>
+      {tapeMode !== "rechteck" ? <div className="xnts-ctx__group" role="group" aria-label="Tape-Breite">
+        {([["fein", 6], ["schmal", 10], ["mittel", 16], ["breit", 26]] as const).map(([l, v]) => <button key={l} type="button" className="xnts-ctx__size" aria-pressed={tapeSize === v} title={`Tape ${l} (${v} px)`} aria-label={`Tape ${l}`} onClick={() => setTapeSize(v)}><span style={{ width: 22, height: Math.max(2, Math.round(v / 2.2)), borderRadius: 2, background: "#9fb4d1" }} /></button>)}
+      </div> : <span className="xnts-ctx__hint">Von Ecke zu Ecke ziehen</span>}
     </>;
     if (tool === "pen" || tool === "highlighter") {
       const setPenSize = (v: number) => { setSize(v); changePen({ size: v }); };
@@ -3637,8 +3720,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                     {canEdit && <button className="notiz-page-sidebar__act" onClick={() => resetGap(b)} aria-label={`Notizplatz unter Seite ${pdfPageLabel(b)} entfernen`} title="Leeren Platz entfernen (Notizen darin bleiben erhalten)">✕</button>}
                   </div>}
                   {canEdit && on && !last && !pdfDeleteMode && <div className="notiz-page-sidebar__move">
-                    <button disabled={i === 0} onClick={() => moveBlock(i, i - 1)} aria-label="Seite nach oben verschieben" title="Seite nach oben verschieben">▲ nach oben</button>
-                    <button disabled={i >= blocks.length - 2} onClick={() => moveBlock(i, i + 1)} aria-label="Seite nach unten verschieben" title="Seite nach unten verschieben">▼ nach unten</button>
+                    <button disabled={i === 0} onClick={() => moveBlock(i, i - 1)} aria-label="Seite nach oben verschieben" title="Seite nach oben verschieben">▲</button>
+                    <button disabled={i >= blocks.length - 2} onClick={() => moveBlock(i, i + 1)} aria-label="Seite nach unten verschieben" title="Seite nach unten verschieben">▼</button>
                   </div>}
                 </div>
               );
