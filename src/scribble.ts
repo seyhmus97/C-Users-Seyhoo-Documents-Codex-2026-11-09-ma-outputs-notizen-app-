@@ -8,7 +8,7 @@ export function shouldAttemptScribbleErase(enabled: boolean, activeTool: string,
   return enabled && drawing(activeTool) && drawing(strokeTool);
 }
 
-export type ScribbleInfo = { bounds: { x0: number; y0: number; x1: number; y1: number }; overdraw: number; fill: number; zigzag: boolean };
+export type ScribbleInfo = { bounds: { x0: number; y0: number; x1: number; y1: number }; overdraw: number; fill: number; zigzag: boolean; reversals?: number; loops?: boolean };
 
 /** Prüft, ob der Strich ein Kritzel ist. `unit` = Länge eines Bildschirmpixels in Dokumentkoordinaten (1/Zoom). */
 export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
@@ -48,6 +48,7 @@ export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
   }
   rs.push(pts[pts.length - 1]);
   let sharp = 0, alternating = 0, prevSign = 0;
+  const turns: number[] = [];
   for (let i = 2; i < rs.length; i++) {
     // Richtung über zwei Schritte → eine runde, schnelle Umkehr zählt genauso wie eine spitze
     const p0 = rs[Math.max(0, i - 3)], p1 = rs[i - 1], p2 = rs[Math.min(rs.length - 1, i + 1)];
@@ -55,7 +56,7 @@ export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
     const al = Math.hypot(ax, ay), bl = Math.hypot(bx, by);
     if (al < step || bl < step) continue;
     if ((ax * bx + ay * by) / (al * bl) < -0.3) { // mehr als ~107° gewendet
-      sharp++;
+      sharp++; turns.push(i - 1);
       const s = Math.sign(ax * by - ay * bx);
       if (s && prevSign && s !== prevSign) alternating++;
       if (s) prevSign = s;
@@ -82,9 +83,33 @@ export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
   for (let i = 1; i < rs.length; i++) { const dx = rs[i].x - rs[i - 1].x, dy = rs[i].y - rs[i - 1].y, l = Math.hypot(dx, dy); if (l > 0) { along += Math.abs((dx * Math.cos(ang) + dy * Math.sin(ang)) / l); segs++; } }
   const aligned = segs > 0 && along / segs >= 0.75;
   const maxSpacing = (!aligned ? (sharp >= 3 ? 7.5 : 0) : sharp <= 2 ? 4.5 : sharp <= 5 ? 14 : 7.5) * unit;
-  const zigzag = length / diag > 2.6 && sharp >= 2 && alternating >= 1 && spacing <= maxSpacing;
-  const knot = overdraw >= 1.9 && fill >= 0.22 && length / diag >= 4;
-  return zigzag || knot ? { bounds: { x0, y0, x1, y1 }, overdraw, fill, zigzag } : null;
+  // Nur drei Züge: jeder Zug muss fast die ganze Breite hin und her laufen (echtes Hin-und-her). Ein nachgezogener
+  // Buchstabe (n, r, d, e …) hat einen kurzen oder abbiegenden Zug und bleibt so ein normaler Strich.
+  // Außerdem laufen sie wie das Wort, das sie löschen, eher waagerecht – nachgezogene Buchstabenstämme stehen senkrecht.
+  let fullLegs = true;
+  if (sharp <= 2 && Math.abs(Math.sin(ang)) > Math.sin((35 * Math.PI) / 180)) fullLegs = false;
+  else if (sharp <= 2) {
+    const cx = Math.cos(ang), cy = Math.sin(ang), proj = (p: P) => p.x * cx + p.y * cy;
+    let e0 = Infinity, e1 = -Infinity;
+    for (const p of rs) { const v = proj(p); if (v < e0) e0 = v; if (v > e1) e1 = v; }
+    const bounds = [0, ...turns, rs.length - 1];
+    for (let k = 1; k < bounds.length && fullLegs; k++) {
+      let l0 = Infinity, l1 = -Infinity;
+      for (let i = bounds[k - 1]; i <= bounds[k]; i++) { const v = proj(rs[i]); if (v < l0) l0 = v; if (v > l1) l1 = v; }
+      if (l1 - l0 < 0.7 * (e1 - e0)) fullLegs = false;
+    }
+  }
+  const zigzag = length / diag > 2.6 && sharp >= 2 && alternating >= 1 && spacing <= maxSpacing && fullLegs;
+  // Knäuel: kreist mehrfach (Gesamtdrehung ≥ drei volle Umdrehungen). Ein schmal nachgezogener Buchstabe (d, h, n, r)
+  // übermalt sich auch, dreht sich aber kaum – er wurde früher als Knäuel gelesen und löschte Nachbarschrift.
+  let turning = 0;
+  for (let i = 2; i < rs.length; i++) {
+    const a1 = Math.atan2(rs[i - 1].y - rs[i - 2].y, rs[i - 1].x - rs[i - 2].x), a2 = Math.atan2(rs[i].y - rs[i - 1].y, rs[i].x - rs[i - 1].x);
+    let d = a2 - a1; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+    turning += Math.abs(d);
+  }
+  const knot = overdraw >= 1.9 && fill >= 0.22 && length / diag >= 4 && (turning >= 6 * Math.PI || sharp >= 3 || (sharp >= 2 && fullLegs));
+  return zigzag || knot ? { bounds: { x0, y0, x1, y1 }, overdraw, fill, zigzag, reversals: sharp, loops: turning >= 6 * Math.PI } : null;
 }
 
 const segDist = (p: P, a: P, b: P) => {
@@ -100,14 +125,34 @@ export function scribbleCovers(scratch: P[], info: ScribbleInfo, target: P[], ra
   const { x0, y0, x1, y1 } = info.bounds, m = radius;
   let inside = 0;
   for (const p of target) if (p.x >= x0 - m && p.x <= x1 + m && p.y >= y0 - m && p.y <= y1 + m) inside++;
-  if (inside / target.length < 0.35) return false; // schon gut ein Drittel unter dem Kritzel genügt (vorher die Hälfte → man musste das ganze Wort zukritzeln)
+  // Ein nachgezogener Buchstabe (n, r, d, e …) sieht für die Erkennung wie ein kurzes Kritzel aus. Damit er den
+  // Nachbarbuchstaben, den er beim Schreiben nur berührt, nicht löscht (Schrift verschwand), muss ein Kritzel sein Ziel
+  // wirklich durchstreichen (mehrfach kreuzen) – oder fast vollständig darüberliegen.
+  const short = (info.reversals ?? 3) <= 2 && !info.loops, share = inside / target.length;
+  if (share < (short ? 0.5 : 0.35)) return false; // sonst genügt gut ein Drittel unter dem Kritzel
   const step = Math.max(1, Math.ceil(scratch.length / 220)), tStep = Math.max(1, Math.ceil(target.length / 120));
-  for (let j = 0; j < target.length; j += tStep) {
+  let touched = false;
+  for (let j = 0; j < target.length && !touched; j += tStep) {
     const q = target[j];
-    for (let i = step; i < scratch.length; i += step) if (segDist(q, scratch[i - step], scratch[i]) <= radius) return true;
+    for (let i = step; i < scratch.length; i += step) if (segDist(q, scratch[i - step], scratch[i]) <= radius) { touched = true; break; }
   }
+  if (!touched) return false;
+  if (share >= 0.8 && !short) return true; // Ziel liegt (fast) ganz unter dem Kritzel
+  const needed = short ? 3 : info.zigzag ? 2 : 1;
+  let crossings = 0;
+  for (let i = step; i < scratch.length; i += step) {
+    const a = scratch[i - step], b = scratch[i];
+    for (let j = tStep; j < target.length; j += tStep) if (segmentsCross(a, b, target[j - tStep], target[j]) && ++crossings >= needed) return true;
+  }
+  if (target.length <= tStep) return !short; // Punkt: Berühren genügt (außer beim kurzen Kritzel)
   return false;
 }
+
+const segmentsCross = (a: P, b: P, c: P, d: P) => {
+  const o = (p: P, q: P, r: P) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const d1 = o(c, d, a), d2 = o(c, d, b), d3 = o(a, b, c), d4 = o(a, b, d);
+  return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0)) && d1 !== 0 && d2 !== 0 && d3 !== 0 && d4 !== 0;
+};
 
 /** Textfeld gilt als überdeckt, wenn der Kritzelbereich mindestens 30 % seiner Fläche abdeckt. */
 export function scribbleCoversRect(info: ScribbleInfo, r: { x0: number; y0: number; x1: number; y1: number }): boolean {

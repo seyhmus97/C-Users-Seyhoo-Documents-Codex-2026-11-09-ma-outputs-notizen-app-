@@ -58,6 +58,11 @@ XNTS steht für Xnotes. Die offizielle Web- und Installationsversion ist derzeit
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.24 (Dezember 2026, Schrift stabil)
+
+- Beim Schreiben verschwand Schrift: schmal nachgezogene Buchstaben (d, h, n, r …) galten als Kritzel und löschten den Strich mitsamt berührter Nachbarschrift. Ein Knäuel muss jetzt wirklich kreisen; drei kurze Züge zählen nur, wenn sie waagerecht voll hin und her laufen und das Ziel mehrfach durchstreichen. Echtes Kritzeln löscht weiter wie bisher.
+- Handschrift deutlich ruhiger: Glättung über ein Stück Strichlänge (wie GoodNotes) plus feine Nachglättung; der entstehende Strich wird schon live genauso geglättet angezeigt, wie er gespeichert wird – nichts springt beim Absetzen. Stärke weiter über „Strichglättung“ in den Einstellungen.
+
 ### Version 1.0.23 (Dezember 2026, Feinschliff iPad)
 
 - Handschrift: ruhige Live-Glättung wie in früheren Versionen, minimal stärker; nach dem Absetzen wird der Strich zusätzlich leicht geglättet.

@@ -85,3 +85,29 @@ test("Schreibschrift bleibt auch mit den lockereren Schwellen stehen", () => {
   const info = scribbleInfo(knot)!;
   assert.ok(scribbleCovers(knot, info, sample((t) => ({ x: 20 + t * 80, y: 40 }), 80), 4), "Wort, das zu gut einem Drittel unter dem Knäuel liegt");
 });
+
+/* Dezember 2026: beim Schreiben verschwanden Buchstaben – ein nachgezogener Buchstabe galt als kurzes Kritzel
+   und löschte den Nachbarbuchstaben, den er nur berührte. */
+test("nachgezogene Buchstaben löschen den Nachbarbuchstaben nicht", () => {
+  // „n“ mit nachgezogenem Abstrich, direkt neben einem „g“-Bogen, den es am Rand berührt
+  const n = jitter(sample((t) => {
+    if (t < 0.3) return { x: 40, y: 10 + (t / 0.3) * 30 };
+    if (t < 0.6) return { x: 40.6, y: 40 - ((t - 0.3) / 0.3) * 26 };
+    const u = (t - 0.6) / 0.4; return { x: 40.6 + u * 18, y: u < 0.5 ? 14 - 4 * Math.sin(Math.PI * u) : 10 + (u - 0.5) * 60 };
+  }, 260), 0.4);
+  const neighbour = sample((t) => ({ x: 24 + 15 * Math.sin(t * Math.PI), y: 12 + t * 28 }), 80);
+  const info = scribbleInfo(n);
+  assert.ok(!info || !scribbleCovers(n, info, neighbour, 6), "Nachbarbuchstabe bleibt");
+  // echtes kurzes Kritzel (drei dichte Züge) über einem Wort löscht weiterhin
+  const scratch = quick(3, 60, 10), word = sample((t) => ({ x: 55 + t * 50, y: 54 + 3 * Math.sin(t * 12) }), 60);
+  const si = scribbleInfo(scratch)!;
+  assert.ok(si && scribbleCovers(scratch, si, word, 6), "3 Züge über einem Wort");
+});
+test("schmal nachgezogene Buchstaben (d, h, n, r) sind keine Kritzel", () => {
+  const poly = (P: number[][]) => { const out: P[] = []; for (let i = 1; i < P.length; i++) { const [a, b] = [P[i - 1], P[i]], n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.3); for (let k = 0; k < n; k++) out.push({ x: a[0] + ((b[0] - a[0]) * k) / n + (rnd() - 0.5) * 0.6, y: a[1] + ((b[1] - a[1]) * k) / n + (rnd() - 0.5) * 0.6 }); } return out; };
+  assert.equal(scribbleInfo(poly([[0, 30], [0, 5], [0.5, 30], [0.8, 12], [4, 6], [9, 6]])), null, "r");
+  assert.equal(scribbleInfo(poly([[0, 30], [0, 5], [0.6, 30], [1, 12], [5, 5], [9, 8], [10, 30]])), null, "n");
+  assert.equal(scribbleInfo(poly([[10, 0], [10, 30], [10.5, 2], [10.5, 30], [12, 28]])), null, "d-Stamm");
+  assert.equal(scribbleInfo(poly([[0, 30], [0, 0], [0.6, 30], [1, 15], [6, 10], [10, 15], [10, 30]])), null, "h");
+  assert.ok(scribbleInfo(quick(3, 60, 6)), "drei dichte Züge bleiben ein Kritzel");
+});

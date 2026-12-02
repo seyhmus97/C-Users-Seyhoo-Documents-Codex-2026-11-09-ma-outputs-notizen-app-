@@ -1032,7 +1032,15 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     }
   };
   /** Glättung beim Schreiben: etwas kräftiger als der Regler-Wert (Standard 50 % → ruhige, stabile Schrift ohne spürbare Verzögerung) */
-  const liveSmooth = () => Math.min(1, inkSmoothingRef.current * 1.25);
+  const liveSmooth = () => Math.min(1, inkSmoothingRef.current * 1.5);
+  /** Handschrift beruhigen: Glättung über ein Stück Strichlänge (wie GoodNotes) plus feine Nachglättung. Start, Ende und echte
+   *  Ecken bleiben stehen. Dieselbe Funktion zeigt den entstehenden Strich an und speichert ihn → nichts springt beim Absetzen. */
+  const inkFinish = (pts: Pt[]): Pt[] => {
+    const s = inkSmoothingRef.current;
+    if (s <= 0 || pts.length < 4) return pts;
+    const u = 1 / zoomRef.current;
+    return smoothInk(smoothStroke(pts, Math.min(1, s * 1.3 + 0.1), u), Math.min(1, s + 0.15), u);
+  };
   const HOLD_MS = 450;    // Haltezeit bis zum Glätten (Stift bleibt unten)
   const HOLD_UP_MS = 380; // Stift so lange ruhig gehalten und dann abgesetzt – zählt ebenfalls als „Halten“
   const HOLD_RADIUS = 6;  // Bildschirm-px: so weit darf der Stift beim „Halten“ zittern
@@ -1562,8 +1570,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     if (live) {
       // Vorhergesagte Stiftpunkte (Pointer Events: getPredictedEvents) nur anzeigen – das verkürzt den sichtbaren Abstand
       // zwischen Stiftspitze und Tinte. Gespeichert wird ausschließlich, was der Stift wirklich gezeichnet hat.
-      const pred = predicted.current, withPred = pred && pred.length && live.tool === "pen" && !snapInfo.current ? live.pts.concat(pred) : live.pts;
       // Live dieselbe Glättung wie beim Speichern; die Stiftspitze (letzter Punkt) bleibt exakt am Stift
+      const base = !live.raw && !live.tape && !snapInfo.current ? inkFinish(live.pts) : live.pts;
+      const pred = predicted.current, withPred = pred && pred.length && live.tool === "pen" && !snapInfo.current ? base.concat(pred) : base;
       const shown = withPred === live.pts ? live : { ...live, pts: withPred };
       if (shown.tool === "highlighter") paintHl(shown); else paintAdaptive(ctx, shown);
     }
@@ -2454,7 +2463,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         if (e.type !== "pointercancel" && gap >= MIN_DIST / zoomRef.current && gap < 40 / zoomRef.current) stroke.pts.push({ x: d.x, y: ly, p: last.p });
         // … und den fertigen Strich nachglätten (Start, Ende und Ecken bleiben erhalten)
         // Dieselbe Glättung wie in der Live-Anzeige (draw) → der Strich springt beim Absetzen nicht
-        if (inkSmoothingRef.current > 0) stroke = { ...stroke, pts: smoothInk(stroke.pts, Math.min(1, inkSmoothingRef.current + 0.15), 1 / zoomRef.current) };
+        if (inkSmoothingRef.current > 0) stroke = { ...stroke, pts: inkFinish(stroke.pts) };
       }
       snapInfo.current = null;
       const finalStroke = !stroke.raw && hasArrow(stroke.lineStyle) && stroke.pts.length > 1
