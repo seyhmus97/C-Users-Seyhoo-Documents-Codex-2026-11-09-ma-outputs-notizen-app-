@@ -58,6 +58,14 @@ XNTS steht für Xnotes. Die offizielle Web- und Installationsversion ist derzeit
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.26 (Dezember 2026, Seite hier teilen)
+
+- **Seite hier teilen:** Seitenoptionen (⋯ an einer PDF-Seite) › „✂ Seite hier teilen“. Eine Schnittlinie erscheint – vorgeschlagen am breitesten weißen Streifen nahe der Seitenmitte (z. B. zwischen zwei Folien eines Handouts). Linie ziehen, auf die Stelle tippen oder mit ↑/↓ verschieben; „Hier teilen“ (Enter) bestätigt, „Abbrechen“ (Esc) bricht ab.
+- Die Seite wird zu zwei Blöcken „Seite 5 · oben“ und „Seite 5 · unten“ (Datenfeld `crop: { top, full }` am Block; Hälften lassen sich weiter teilen → „Mitte“). Striche, Texte, Bilder und Notizzettel unterhalb der Linie wandern mit der unteren Hälfte; der Platz, der vorher unter der Seite lag, bleibt unter der unteren Hälfte. Zwischen den Hälften wird gleich 200 px Platz eingefügt, am Griff ⇕ anpassbar.
+- „⇲ Teilung aufheben“ (Seitenoptionen einer Hälfte) fügt beide wieder zusammen, solange der Platz dazwischen leer ist. Alles ist rückgängig zu machen und wird mit der Notiz gespeichert.
+- Export und Druck: jede Hälfte ist eine eigene Seite im Originalmaßstab (nur so hoch wie ihr Ausschnitt), der eingefügte Platz dazwischen wird wie gewohnt als Papier gedruckt. „PDF-Ausschnitt kopieren“ beachtet die Teilung.
+- Logik in `src/pageSplit.ts`, Tests in `tests/pageSplit.test.ts`.
+
 ### Version 1.0.25 (Dezember 2026, Formen, Lasso und schnelle Schrift)
 
 - **Linie halten = glätten:** Kurze Haken am Anfang und Ende einer Linie (Aufsetzen/Abheben des Apple Pencil) werden vor der Erkennung abgeschnitten (`stripEndHooks`); solche Linien werden jetzt wieder gerade. Hält man den Stift ruhig und iPadOS bricht den Kontakt ab (`pointercancel`), reichen schon 0,12 s Ruhe als „Halten“.
@@ -127,7 +135,7 @@ pnpm run native:sync:android:solo
 
 ## Tests und bekannte Grenzen
 
-- `pnpm test` führt über 100 Node-Tests (inkl. `tests/importFormats.test.ts`: Seitenbereich, Duplikat-Erkennung, Dateitypen, ZIP-Leser, Markdown) für Stiftprofile, Kritzelradierer, Druck, Glättung, Leitungsgeometrie, Schaltsymbole, Formelschreibweisen, numerische Integrale, Formerkennung (`tests/shapeRecognition.test.ts`) und den Physik-Rechenkern aus.
+- `pnpm test` führt über 100 Node-Tests (inkl. `tests/importFormats.test.ts`: Seitenbereich, Duplikat-Erkennung, Dateitypen, ZIP-Leser, Markdown) für Stiftprofile, Kritzelradierer, Druck, Glättung, Leitungsgeometrie, Schaltsymbole, Formelschreibweisen, numerische Integrale, Formerkennung (`tests/shapeRecognition.test.ts`), Seitenteilung (`tests/pageSplit.test.ts`) und den Physik-Rechenkern aus.
 - TypeScript-Prüfung sowie Produktions-Builds der Solo- und Gruppen-Edition waren erfolgreich. Ein interaktiver Browserlauf konnte in dieser Umgebung nicht geöffnet werden; die Funktionen im Browser und die Eingabe mit Surface Pen bleiben am echten Gerät zu prüfen.
 - Die Stift-Diagnose zeigt Zeigergerät und Druck lokal an; Werte werden nicht gesendet. Tasten und Druck auf echter Surface-Pen-Hardware müssen noch am Gerät geprüft werden.
 - Für Android ist die APK installierbar, aber nicht signiert als Play-Store-Release. Für iOS fehlen weiterhin Mac-Build und Apple-Signierung.

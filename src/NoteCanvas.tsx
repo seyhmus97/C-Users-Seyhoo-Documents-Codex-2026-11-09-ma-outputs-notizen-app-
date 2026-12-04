@@ -25,6 +25,7 @@ import { extendCollinearLine, lineAngleDegrees, snapRadians, snapToAngle, straig
 import { adjustPressure, createInkFilter, filterInk, fountainTaper, inkWidth, pencilLook, recognizePolyline, smoothInk, smoothStroke, stabilize, trimHoldTail, type PolylineOptions } from "./inkEngine";
 import { straightenWire, tidyCircuit, type TidyItem } from "./circuitTidy";
 import { recognizeShape, stripEndHooks, type Shape } from "./shapeRecognition";
+import { canMerge, cropOf, mergeBlocks, MIN_PART, partOf, splitBlocks, suggestSplit, type Crop } from "./pageSplit";
 import { scribbleCovers, scribbleCoversRect, scribbleInfo, shouldAttemptScribbleErase } from "./scribble";
 
 type PdfJsModule = typeof import("pdfjs-dist");
@@ -51,7 +52,7 @@ type Pt = { x: number; y: number; p: number };
 // y ist RELATIV zum Block → Notizen wandern mit, wenn davor Platz eingefügt wird
 type Stroke = { id: string; blockId: string; tool: "pen" | "highlighter"; color: string; size: number; pts: Pt[]; raw?: boolean; penKind?: PenKind; lineStyle?: LineStyle; auto?: boolean; fill?: boolean; tape?: TapeMode; st?: number }; // raw: Formen (Ecken) nicht glätten · auto: von der Automatik/„Halten“ begradigt, Winkel NICHT von Hand eingestellt → die Schaltbildhilfe darf ihn ausrichten
 type PenProfile = { id: string; name: string; kind: PenKind; color: string; size: number; strength?: number }; // strength 0–100 (50 = Standard): Druckstärke, Härte bzw. Deckkraft
-type Block = { id: string; kind: "pdf" | "blank"; height: number; gap: number; docId?: string; pageNum?: number };
+type Block = { id: string; kind: "pdf" | "blank"; height: number; gap: number; docId?: string; pageNum?: number; crop?: Crop }; // crop: nur ein Ausschnitt der PDF-Seite (geteilte Seite)
 // Textfeld: y ist (wie bei Strichen) RELATIV zur Oberkante des Blocks → wandert beim Platz-Einfügen mit
 interface TextField { id: string; blockId: string; text: string; x: number; y: number; width: number; height: number; fontSize: number; color: string; role?: "function"; functionExpression?: string; functionCurves?: CurveFlags[]; plotHidden?: boolean }
 /** Eingefügtes Bild: frei verschieb-/skalierbar; x/y relativ zum Block wie Striche. Die Bilddaten liegen einmal in IndexedDB („img:“+assetId). */
@@ -412,7 +413,8 @@ type RenderTaskT = ReturnType<PDFPageProxy["render"]>;
 const isCancel = (err: unknown): boolean => err instanceof Error && err.name === "RenderingCancelledException";
 const MAX_PIXELS = 12_000_000; // Obergrenze pro Seitenbitmap (~48 MB), schützt kleine Tablets
 
-function PdfPage({ doc, docId, pageNum, height, zoom, getRoot }: { doc: PDFDocumentProxy; docId: string; pageNum: number; height: number; zoom: number; getRoot: () => HTMLElement | null }) {
+/** height = Höhe der GANZEN Seite; crop: nur der Ausschnitt [top, top + shownH] ist zu sehen (geteilte Seite). */
+function PdfPage({ doc, docId, pageNum, height, zoom, getRoot, cropTop = 0, shownH }: { doc: PDFDocumentProxy; docId: string; pageNum: number; height: number; zoom: number; getRoot: () => HTMLElement | null; cropTop?: number; shownH?: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const shown = useRef(0); // Skalierung des aktuell angezeigten Canvas-Bitmaps, 0 = leer
   const [visible, setVisible] = useState(false);
@@ -514,13 +516,15 @@ function PdfPage({ doc, docId, pageNum, height, zoom, getRoot }: { doc: PDFDocum
 
   // Unten das native, unselektierbare Rasterbild (sofort da, kein Weiß), darüber das scharfe Canvas bei hohem Zoom
   return (
-    <div className="relative" style={{ width: PAGE_W, height }}>
+    <div className="relative overflow-hidden" style={{ width: PAGE_W, height: shownH ?? height }}>
+    <div className="absolute left-0" style={{ top: -cropTop, width: PAGE_W, height }}>
       {imgUrl && (
         <img src={imgUrl} alt="" draggable={false} decoding="async"
           className="absolute inset-0 w-full h-full pointer-events-none select-none"
           style={{ userSelect: "none", WebkitUserSelect: "none" }} />
       )}
       <canvas ref={ref} className="absolute inset-0 block pointer-events-none" style={{ width: PAGE_W, height }} />
+    </div>
     </div>
   );
 }
@@ -1084,7 +1088,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     return () => { alive = false; };
   }, [blocks, pageLabels]);
   /** Seitenzahl wie im PDF gedruckt (Beschriftung), sonst die Seitennummer innerhalb der PDF-Datei – nie die Position in der Notiz */
-  const pdfPageLabel = (b: Block) => pageLabels[b.docId!]?.[b.pageNum! - 1]?.trim() || String(b.pageNum);
+  const pdfPageNo = (b: Block) => pageLabels[b.docId!]?.[b.pageNum! - 1]?.trim() || String(b.pageNum);
+  const pdfPageLabel = (b: Block) => { const part = partOf(b); return pdfPageNo(b) + (part ? ` · ${part}` : ""); }; // geteilte Seite: „5 · oben“
 
   const paperAtY = (y: number): "pdf" | "blank" | "gap" => {
     for (const b of blocksRef.current) {
@@ -2628,6 +2633,94 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     pushHist(s0); bump(); schedule();
     flash(`PDF-Seite ${pdfPageLabel(b)} entfernt · Rückgängig mit Strg+Z`);
   };
+  /* ───── „Seite hier teilen“: PDF-Seite in zwei Blöcke schneiden, damit dazwischen Platz eingefügt werden kann ───── */
+  const [splitAt, setSplitAt] = useState<{ id: string; y: number } | null>(null); // Teilen-Modus: Block und Schnitt (relativ zum Block)
+  const splitDrag = useRef(false);
+  /** Anteil dunkler Pixel je Zeile des sichtbaren Ausschnitts (1 Zeile ≈ 2 Einheiten) – für den Schnittvorschlag. */
+  const pageRowInk = async (b: Block): Promise<Float32Array | null> => {
+    const c = cropOf(b);
+    let src: (CanvasImageSource & { width: number; height: number }) | null = null;
+    try { const r = await kvGet<Blob>(rasterKey(b.docId!, b.pageNum!)); if (r instanceof Blob) src = await createImageBitmap(r); } catch { /* sonst pdf.js */ }
+    if (!src) {
+      const doc = docs.current.get(b.docId!);
+      if (!doc) return null;
+      const page = await doc.getPage(b.pageNum!), base = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: 300 / base.width });
+      const cv = document.createElement("canvas"); cv.width = vp.width; cv.height = vp.height;
+      await page.render({ canvas: cv, canvasContext: cv.getContext("2d")!, viewport: vp } as Parameters<typeof page.render>[0]).promise;
+      src = cv;
+    }
+    const W = 200, H = Math.max(10, Math.round(b.height / 2)), k = src.height / c.full;
+    const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+    const ctx = cv.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H);
+    ctx.drawImage(src, 0, c.top * k, src.width, b.height * k, 0, 0, W, H);
+    const d = ctx.getImageData(0, 0, W, H).data, rows = new Float32Array(H);
+    for (let y = 0; y < H; y++) { let dark = 0; for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (Math.min(d[i], d[i + 1], d[i + 2]) < 225) dark++; } rows[y] = dark / W; }
+    cv.width = cv.height = 0;
+    if (src instanceof ImageBitmap) src.close(); else if (src instanceof HTMLCanvasElement) { src.width = 0; src.height = 0; }
+    return rows;
+  };
+  /** Teilen-Modus starten: Schnittlinie erscheint – zuerst in der Mitte, dann am weißen Streifen zwischen zwei Folien. */
+  const startSplit = (b: Block) => {
+    if (b.kind !== "pdf" || b.height < MIN_PART * 2 + 2) return;
+    sel.current = new Set(); setSelImg(null);
+    setSplitAt({ id: b.id, y: Math.round(b.height / 2) });
+    scRef.current?.scrollTo({ top: Math.max(0, ((topsRef.current[b.id] ?? 0) - 40) * zoomRef.current), behavior: "smooth" });
+    void pageRowInk(b).then((rows) => {
+      if (!rows) return;
+      const y = clamp(Math.round(suggestSplit(rows) * b.height), MIN_PART, b.height - MIN_PART);
+      setSplitAt((cur) => (cur && cur.id === b.id && !splitDrag.current ? { ...cur, y } : cur));
+    }).catch(() => { /* Vorschlag ist nur eine Hilfe */ });
+  };
+  const moveSplit = (e: React.PointerEvent<HTMLDivElement>, b: Block) => {
+    const r = e.currentTarget.getBoundingClientRect(), y = ((e.clientY - r.top) / Math.max(1, r.height)) * b.height;
+    setSplitAt({ id: b.id, y: clamp(Math.round(y), MIN_PART, b.height - MIN_PART) });
+  };
+  /** Mittelpunkt (relativ zum Block) – danach entscheidet sich, ob ein Element zur oberen oder unteren Hälfte gehört. */
+  const midOfStroke = (s: Stroke) => { const bb = bbox(s); return (bb.y0 + bb.y1) / 2; };
+  const confirmSplit = () => {
+    const cur = splitAt;
+    setSplitAt(null);
+    if (!cur) return;
+    const bs = blocksRef.current, b = bs.find((x) => x.id === cur.id);
+    const r = b ? splitBlocks(bs, cur.id, cur.y, uid(), MIN_GAP) : null;
+    if (!b || !r) { flash("Hier lässt sich die Seite nicht teilen – etwas weiter vom Rand entfernt versuchen"); return; }
+    const s0 = snap(), up = r.upper.id, lo = r.lower.id, cut = r.upper.height;
+    // Alles unterhalb der Schnittlinie (auch im Platz unter der Seite) wandert mit der unteren Hälfte
+    strokes.current = strokes.current.map((s) => (s.blockId === up && midOfStroke(s) >= cut ? { ...s, blockId: lo, pts: s.pts.map((p) => ({ ...p, y: p.y - cut })) } : s));
+    textFields.current = textFields.current.map((t) => (t.blockId === up && t.y + textH(t) / 2 >= cut ? { ...t, blockId: lo, y: t.y - cut } : t));
+    imagesRef.current = imagesRef.current.map((im) => (im.blockId === up && im.y + im.h / 2 >= cut ? { ...im, blockId: lo, y: im.y - cut } : im));
+    stickiesRef.current = stickiesRef.current.map((n) => (n.blockId === up && n.y + 15 >= cut ? { ...n, blockId: lo, y: n.y - cut } : n));
+    // gleich etwas Platz zwischen den Hälften – dafür wird geteilt; am Griff ⇕ genau anpassen
+    setBlocks(r.blocks.map((x) => (x.id === up ? { ...x, gap: MIN_GAP + SPACE_STEP } : x)));
+    pushHist(s0); bump(); schedule();
+    flash(`Seite ${pdfPageNo(b)} geteilt · Platz dazwischen eingefügt · Griff ⇕ ziehen = anpassen · Seitenoptionen › Teilung aufheben`);
+  };
+  /** Teilung aufheben: Block i und i+1 (obere und untere Hälfte) wieder zu einer Seite. Nur wenn der Platz dazwischen leer ist. */
+  const mergeSplit = (i: number) => {
+    const bs = blocksRef.current, a = bs[i];
+    const r = mergeBlocks(bs, i);
+    if (!a || !r) return;
+    const inGap = (blockId: string, mid: number) => blockId === a.id && mid >= a.height;
+    if (strokes.current.some((s) => inGap(s.blockId, midOfStroke(s))) || textFields.current.some((t) => inGap(t.blockId, t.y + textH(t) / 2))
+      || imagesRef.current.some((im) => inGap(im.blockId, im.y + im.h / 2)) || stickiesRef.current.some((n) => inGap(n.blockId, n.y + 15))) {
+      flash("Zwischen den Hälften steht noch etwas – erst den Platz leeren, dann die Teilung aufheben"); return;
+    }
+    const s0 = snap(), { upperId, lowerId, offset } = r;
+    strokes.current = strokes.current.map((s) => (s.blockId === lowerId ? { ...s, blockId: upperId, pts: s.pts.map((p) => ({ ...p, y: p.y + offset })) } : s));
+    textFields.current = textFields.current.map((t) => (t.blockId === lowerId ? { ...t, blockId: upperId, y: t.y + offset } : t));
+    imagesRef.current = imagesRef.current.map((im) => (im.blockId === lowerId ? { ...im, blockId: upperId, y: im.y + offset } : im));
+    stickiesRef.current = stickiesRef.current.map((n) => (n.blockId === lowerId ? { ...n, blockId: upperId, y: n.y + offset } : n));
+    setBlocks(r.blocks); pushHist(s0); bump(); schedule();
+    flash(`Teilung von Seite ${pdfPageNo(a)} aufgehoben · Rückgängig mit Strg+Z`);
+  };
+  useEffect(() => {
+    if (!splitAt) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setSplitAt(null); else if (e.key === "Enter") { e.preventDefault(); confirmSplit(); } };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
   const togglePdfDeleteMode = () => {
     const next = !pdfDeleteMode;
     setPdfDeleteMode(next);
@@ -3005,6 +3098,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     catch (err) { setSaved(isQuotaError(err) ? "Export fehlgeschlagen: Speicher voll" : "Export fehlgeschlagen – bitte erneut versuchen"); }
   };
   const EXPORT_TH = 1123;
+  /** Zeichnet das Bild einer ganzen PDF-Seite so, dass nur der Ausschnitt des Blocks (geteilte Seite) bei y = t zu sehen ist. */
+  const drawPdfPart = (ctx: CanvasRenderingContext2D, img: CanvasImageSource, b: Block, t: number) => {
+    const c = cropOf(b);
+    if (!b.crop) { ctx.drawImage(img, 0, t, PAGE_W, b.height); return; }
+    ctx.save(); ctx.beginPath(); ctx.rect(0, t, PAGE_W, b.height); ctx.clip();
+    ctx.drawImage(img, 0, t - c.top, PAGE_W, c.full);
+    ctx.restore();
+  };
   /**
    * Druckseiten in der Reihenfolge der Notiz: jede PDF-Seite bleibt eine eigene Seite (Originalgröße), Papier wird an den
    * A4-Grenzen getrennt (genau dort, wo die Seitengrenzen angezeigt werden). Nichts wird verkleinert.
@@ -3091,7 +3192,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         if (t + b.height + b.gap < y0 || t > y0 + TH) continue;
         if (b.kind === "pdf") {
           const img = getBmp(b);
-          if (img) ctx.drawImage(img, 0, t, PAGE_W, b.height);
+          if (img) drawPdfPart(ctx, img, b, t);
           if (b.gap > MIN_GAP) drawTpl(ctx, t + b.height, b.gap); // wie auf dem Bildschirm: Papier nur im eingefügten Platz
         } else drawTpl(ctx, t, b.height);
       }
@@ -3155,7 +3256,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         if (!pg) continue;
         let outW = PAGE_W, outH = pg.h;
         const doc = pg.pdf && pg.block.docId ? docs.current.get(pg.block.docId) : undefined;
-        if (doc) { try { const v = (await doc.getPage(pg.block.pageNum!)).getViewport({ scale: 1 }); outW = v.width / 0.75; outH = v.height / 0.75; } catch { /* sonst Seitenbreite */ } }
+        // Originalformat der PDF-Seite; eine geteilte Seite bekommt nur die Höhe ihres Ausschnitts (gleicher Maßstab)
+        if (doc) { try { const v = (await doc.getPage(pg.block.pageNum!)).getViewport({ scale: 1 }); outW = v.width / 0.75; outH = (v.height / 0.75) * (pg.block.height / cropOf(pg.block).full); } catch { /* sonst Seitenbreite */ } }
         const orient = outW > outH ? "l" : "p";
         if (!pdf) pdf = new jsPDF({ unit: "px", format: [outW, outH], orientation: orient, hotfixes: ["px_scaling"] });
         else pdf.addPage([outW, outH], orient);
@@ -3296,7 +3398,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         const page = await doc.getPage(b.pageNum!), base = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: (PAGE_W / base.width) * S });
         const c = document.createElement("canvas"); c.width = vp.width; c.height = vp.height;
         await page.render({ canvas: c, canvasContext: c.getContext("2d")!, viewport: vp } as Parameters<typeof page.render>[0]).promise;
-        ctx.drawImage(c, 0, top, PAGE_W, b.height);
+        drawPdfPart(ctx, c, b, top);
         c.width = c.height = 0; drew = true;
       }
       ctx.restore();
@@ -3397,7 +3499,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   });
 
   const clipFilled = clipCount > 0;
-  const showBar = !readOnly && (sel.current.size > 0 || !!selImg || (tool === "lasso" && (clipFilled || lassoOverPdf())));
+  const showBar = !readOnly && !splitAt && (sel.current.size > 0 || !!selImg || (tool === "lasso" && (clipFilled || lassoOverPdf())));
   // pointerdown feuert sofort (keine 300-ms-Klickverzögerung) und gilt für Finger, Stift und Maus
   const abtn = (label: string, on: () => void, off: boolean) => (
     <button key={label} disabled={off} style={{ touchAction: "manipulation" }}
@@ -3804,7 +3906,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                   onContextMenu={(e) => { e.preventDefault(); if (canEdit && b.kind === "blank" && !last) openSheetMenu(b.id, e.clientX, e.clientY); }}>
                   <div className="notiz-page-sidebar__row">
                     <button className="notiz-page-sidebar__item" aria-current={on ? "page" : undefined} onClick={() => go(tops[b.id])}
-                      title={b.kind === "pdf" ? `PDF-Seite ${pdfPageLabel(b)}` + (pdfPageLabel(b) !== String(b.pageNum) ? ` (Datei-Seite ${b.pageNum})` : "") : undefined}>
+                      title={b.kind === "pdf" ? `PDF-Seite ${pdfPageLabel(b)}` + (pdfPageNo(b) !== String(b.pageNum) ? ` (Datei-Seite ${b.pageNum})` : "") : undefined}>
                       <span className="notiz-page-sidebar__icon" aria-hidden="true">{b.kind === "pdf" ? "📄" : "✎"}</span>{label}
                     </button>
                     {pdfDeleteMode && b.kind === "pdf" && <button className="notiz-page-sidebar__act is-danger" onClick={() => deletePdfPage(b.id)} aria-label={`PDF-Seite ${pdfPageLabel(b)} löschen`} title="Diese PDF-Seite löschen">🗑</button>}
@@ -4010,7 +4112,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               {blocks.map((b) => (
                 <div key={b.id}>
                   <div className={`absolute left-0 bg-white shadow-md${pdfDeleteMode && b.kind === "pdf" ? " xnts-pdf-deletable" : ""}`} data-note-paper={b.kind} style={{ top: tops[b.id], width: PAGE_W, height: b.height, backgroundColor: b.kind === "blank" && paperDark ? "#111827" : "#fff", ...(b.kind === "blank" ? tplStyle : {}) }}>
-                    {b.kind === "pdf" && docs.current.get(b.docId!) && <PdfPage doc={docs.current.get(b.docId!)!} docId={b.docId!} pageNum={b.pageNum!} height={b.height} zoom={zoom} getRoot={getScroller} />}
+                    {b.kind === "pdf" && docs.current.get(b.docId!) && <PdfPage doc={docs.current.get(b.docId!)!} docId={b.docId!} pageNum={b.pageNum!} height={cropOf(b).full} cropTop={cropOf(b).top} shownH={b.height} zoom={zoom} getRoot={getScroller} />}
                   </div>
                   {b.kind === "pdf" && b.gap > MIN_GAP && ( // Blatt nur dort, wo wirklich Platz eingefügt wurde – genau so groß wie nötig
                     <div className="absolute left-0 shadow-md xnts-gap-paper" data-note-paper="gap" aria-hidden="true"
@@ -4043,6 +4145,16 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                       onFocus={() => { stickyFocus.current = null; stickyBefore.current = snap(); }} onChange={(e) => editSticky(n.id, { text: e.target.value })}
                       onBlur={() => { const b0 = stickyBefore.current; stickyBefore.current = null; if (b0 && b0.stickies !== stickiesRef.current) pushHist(b0); }} />}
                 </div>))}
+              {splitAt && (() => { const b = blocks.find((x) => x.id === splitAt.id); if (!b || tops[b.id] === undefined) return null; return (
+                <div className="xnts-split" style={{ top: tops[b.id], height: b.height, width: PAGE_W }} role="slider" aria-label={`Schnittlinie auf Seite ${pdfPageLabel(b)}`}
+                  aria-valuemin={MIN_PART} aria-valuemax={b.height - MIN_PART} aria-valuenow={splitAt.y} tabIndex={0}
+                  onKeyDown={(e) => { if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); const d = (e.key === "ArrowUp" ? -1 : 1) * (e.shiftKey ? 20 : 4); setSplitAt({ id: b.id, y: clamp(splitAt.y + d, MIN_PART, b.height - MIN_PART) }); } }}
+                  onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); splitDrag.current = true; try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ältere Browser */ } moveSplit(e, b); }}
+                  onPointerMove={(e) => { if (splitDrag.current) moveSplit(e, b); }}
+                  onPointerUp={(e) => { e.stopPropagation(); splitDrag.current = false; }} onPointerCancel={() => { splitDrag.current = false; }}>
+                  <div className="xnts-split__shade" style={{ top: splitAt.y }} />
+                  <div className="xnts-split__line" style={{ top: splitAt.y, "--split-s": `${1 / zoom}` } as React.CSSProperties}><span>✂ hier teilen</span></div>
+                </div>); })()}
               {spacePreview && <div className="xnts-space-preview" style={{ top: spacePreview.top, height: Math.max(2, spacePreview.h) }}><span>＋ {Math.round(spacePreview.h)} px Platz</span></div>}
               {pageMarkers && pageBreaks.map((y) => (
                 <div key={"a4-" + y} className="xnts-a4-break" aria-hidden="true" style={{ top: y, "--a4-line": `${Math.max(1, 1.5 / zoom)}px`, "--a4-s": `${1 / Math.min(1, zoom)}` } as React.CSSProperties}>
@@ -4112,6 +4224,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                   <div><button type="button" disabled={i <= 0} onClick={() => { moveBlock(i, i - 1); }}>↑ Nach vorne</button><button type="button" disabled={i >= lastMovable} onClick={() => { moveBlock(i, i + 1); }}>↓ Nach hinten</button></div>
                 </div>
                 <button type="button" className="xnts-modal__action" onClick={() => { duplicateBlock(b.id); close(); }}><b>⧉ Duplizieren</b><small>Kopie direkt dahinter einfügen</small></button>
+                {b.kind === "pdf" && canEdit && <button type="button" className="xnts-modal__action" disabled={b.height < MIN_PART * 2 + 2} onClick={() => { close(); startSplit(b); }}><b>✂ Seite hier teilen</b><small>z. B. zwischen zwei Folien – dazwischen Platz zum Schreiben</small></button>}
+                {b.kind === "pdf" && canEdit && (canMerge(blocks, i) || canMerge(blocks, i - 1)) && <button type="button" className="xnts-modal__action" onClick={() => { mergeSplit(canMerge(blocks, i) ? i : i - 1); close(); }}><b>⇲ Teilung aufheben</b><small>beide Hälften wieder zu einer Seite (Platz dazwischen muss leer sein)</small></button>}
                 {!pageDlg.confirm ? <button type="button" className="xnts-modal__action is-danger" onClick={() => setPageDlg({ ...pageDlg, confirm: true })}><b>🗑 Entfernen</b><small>mit „Rückgängig“ wiederherstellbar</small></button>
                   : <div className="xnts-modal__confirm" role="alertdialog"><b>{name} wirklich entfernen?</b>
                     <div><button type="button" onClick={() => setPageDlg({ ...pageDlg, confirm: false })}>Abbrechen</button><button type="button" className="is-danger" autoFocus onClick={() => { removeBlock(b.id); close(); }}>Entfernen</button></div></div>}
@@ -4214,6 +4328,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           <div className="notiz-function-dialog__actions"><button type="button" onClick={() => setFunctionDialog(false)}>Abbrechen</button><button type="submit">Graph einfügen</button></div>
         </form>
       </div>}
+      {splitAt && (
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-6 z-30 flex flex-wrap justify-center items-center gap-2 p-2 rounded-2xl bg-white/95 border border-slate-200 shadow-xl select-none max-w-[calc(100%-24px)]"
+          style={{ marginBottom: "env(safe-area-inset-bottom, 0px)", touchAction: "manipulation" }} role="toolbar" aria-label="Seite teilen">
+          <span className="px-2 text-sm text-slate-600">Linie ziehen oder auf die Stelle tippen – die untere Hälfte rückt mit ihren Notizen nach unten</span>
+          {abtn("✂ Hier teilen", confirmSplit, false)}
+          {abtn("Abbrechen", () => setSplitAt(null), false)}
+        </div>
+      )}
       {showBar && (
         <div className="absolute left-1/2 -translate-x-1/2 bottom-6 z-30 flex flex-wrap justify-center items-center gap-2 p-2 rounded-2xl bg-white/95 border border-slate-200 shadow-xl select-none max-w-[calc(100%-24px)]"
           style={{ marginBottom: "env(safe-area-inset-bottom, 0px)", touchAction: "manipulation" }}>
