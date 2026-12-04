@@ -58,6 +58,16 @@ XNTS steht für Xnotes. Die offizielle Web- und Installationsversion ist derzeit
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.25 (Dezember 2026, Formen, Lasso und schnelle Schrift)
+
+- **Linie halten = glätten:** Kurze Haken am Anfang und Ende einer Linie (Aufsetzen/Abheben des Apple Pencil) werden vor der Erkennung abgeschnitten (`stripEndHooks`); solche Linien werden jetzt wieder gerade. Hält man den Stift ruhig und iPadOS bricht den Kontakt ab (`pointercancel`), reichen schon 0,12 s Ruhe als „Halten“.
+- **Formerkennung:** Vierecke und Fünfecke wurden früher zu Kreisen. Jetzt werden zuerst die scharfen Ecken gezählt (`closedCornerCount`): 3 → Dreieck, 4 → Rechteck, 5 → Fünfeck (neu), keine → Kreis/Ellipse. Die Erkennung liegt in `src/shapeRecognition.ts` und ist mit Tests abgesichert (auch schief, verzerrt, mit leicht runden Ecken).
+- **Radierer:** Der Radierkreis bleibt nach dem Abheben des Stifts nicht mehr an der alten Stelle stehen. Der Größenregler zeigt den echten Durchmesser (z. B. „84 px“).
+- **Lasso-Leiste:** Farbpunkte färben die Auswahl um (Striche, Formen, Textfelder; Tape behält seine Farbe). „Füllen“/„Leeren“ für geschlossene Formen, auch frei gezeichnete Schleifen. „Dünner“/„Dicker“ ändern Strichstärke und Schriftgröße. Die Leiste bricht auf schmalen Bildschirmen um.
+- **PDF-Ausschnitt kopieren:** Liegt die Lasso-Schleife über einer PDF-Seite, erscheint „PDF-Ausschnitt kopieren“. Der Bereich wird in 3-facher Auflösung als PNG gerendert (weißes Papier wird durchsichtig) und zusammen mit ausgewählten Strichen und Texten in die Zwischenablage gelegt (`sharedClip.images`, bleibt nach Neustart erhalten). „Einfügen“ setzt ihn als Bild ein. Eingefügte Bilder lassen sich über die Farbpunkte einfärben (`ImageItem.tint`, CSS-Maske; auch in Export und Druck), „Originalfarbe“ setzt zurück.
+- **Schnelle Handschrift:** Live-Stabilisierung (`stabilize(…, pxPerUnit)`) und Nachglättung (`smoothInk`) wirken jetzt nach Abstand in Bildschirm-px statt je Punkt. Bei schneller Schrift (Punkte 4–12 px auseinander) wurden Schlaufen bisher bis 6 px gestaucht und das Ende bekam beim Absetzen einen Haken; jetzt bleibt die Abweichung ≤ 0,7 px. Langsame Schrift (1 px Punktabstand) bleibt exakt wie bisher (Test in `tests/inkEngine.test.ts`).
+- `npm run check` führt Tests, Solo-Build und vollen Build aus.
+
 ### Version 1.0.24 (Dezember 2026, Schrift stabil)
 
 - Beim Schreiben verschwand Schrift: schmal nachgezogene Buchstaben (d, h, n, r …) galten als Kritzel und löschten den Strich mitsamt berührter Nachbarschrift. Ein Knäuel muss jetzt wirklich kreisen; drei kurze Züge zählen nur, wenn sie waagerecht voll hin und her laufen und das Ziel mehrfach durchstreichen. Echtes Kritzeln löscht weiter wie bisher.
@@ -117,7 +127,7 @@ pnpm run native:sync:android:solo
 
 ## Tests und bekannte Grenzen
 
-- `pnpm test` führt 82 Node-Tests (inkl. `tests/importFormats.test.ts`: Seitenbereich, Duplikat-Erkennung, Dateitypen, ZIP-Leser, Markdown) für Stiftprofile, Kritzelradierer, Druck, Glättung, Leitungsgeometrie, Schaltsymbole, Formelschreibweisen, numerische Integrale und den Physik-Rechenkern aus.
+- `pnpm test` führt über 100 Node-Tests (inkl. `tests/importFormats.test.ts`: Seitenbereich, Duplikat-Erkennung, Dateitypen, ZIP-Leser, Markdown) für Stiftprofile, Kritzelradierer, Druck, Glättung, Leitungsgeometrie, Schaltsymbole, Formelschreibweisen, numerische Integrale, Formerkennung (`tests/shapeRecognition.test.ts`) und den Physik-Rechenkern aus.
 - TypeScript-Prüfung sowie Produktions-Builds der Solo- und Gruppen-Edition waren erfolgreich. Ein interaktiver Browserlauf konnte in dieser Umgebung nicht geöffnet werden; die Funktionen im Browser und die Eingabe mit Surface Pen bleiben am echten Gerät zu prüfen.
 - Die Stift-Diagnose zeigt Zeigergerät und Druck lokal an; Werte werden nicht gesendet. Tasten und Druck auf echter Surface-Pen-Hardware müssen noch am Gerät geprüft werden.
 - Für Android ist die APK installierbar, aber nicht signiert als Play-Store-Release. Für iOS fehlen weiterhin Mac-Build und Apple-Signierung.

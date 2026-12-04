@@ -24,6 +24,7 @@ import type { PenKind } from "./penTypes";
 import { extendCollinearLine, lineAngleDegrees, snapRadians, snapToAngle, straightLineSpan } from "./lineGeometry";
 import { adjustPressure, createInkFilter, filterInk, fountainTaper, inkWidth, pencilLook, recognizePolyline, smoothInk, smoothStroke, stabilize, trimHoldTail, type PolylineOptions } from "./inkEngine";
 import { straightenWire, tidyCircuit, type TidyItem } from "./circuitTidy";
+import { recognizeShape, stripEndHooks, type Shape } from "./shapeRecognition";
 import { scribbleCovers, scribbleCoversRect, scribbleInfo, shouldAttemptScribbleErase } from "./scribble";
 
 type PdfJsModule = typeof import("pdfjs-dist");
@@ -42,7 +43,7 @@ const HL_OPACITY_LIGHT = 0.38, HL_OPACITY_DARK = 0.4;
 const PAGE_W = 794, MIN_GAP = 16, SPACE_STEP = 200, TAIL_GROW = 1200, MIN_Z = 0.4, MAX_Z = 4;
 type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "line" | "text" | "tape" | "laser" | "sticky" | "space";
 type TapeMode = "rechteck" | "gerade" | "drehung" | "freihand";
-type Shape = "rect" | "square" | "ellipse" | "circle" | "triangle" | "diamond" | "pentagon" | "star" | "axes" | "line" | "arrow";
+// Shape, recognizeShape, stripEndHooks: siehe shapeRecognition.ts
 type Tpl = "blank" | "lined" | "grid" | "dots";
 type LineStyle = "solid" | "dashed" | "fineDashed" | "dotted" | "arrow" | "dashedArrow" | "dottedArrow";
 type ThemePreference = "system" | "light" | "dark";
@@ -54,7 +55,7 @@ type Block = { id: string; kind: "pdf" | "blank"; height: number; gap: number; d
 // Textfeld: y ist (wie bei Strichen) RELATIV zur Oberkante des Blocks → wandert beim Platz-Einfügen mit
 interface TextField { id: string; blockId: string; text: string; x: number; y: number; width: number; height: number; fontSize: number; color: string; role?: "function"; functionExpression?: string; functionCurves?: CurveFlags[]; plotHidden?: boolean }
 /** Eingefügtes Bild: frei verschieb-/skalierbar; x/y relativ zum Block wie Striche. Die Bilddaten liegen einmal in IndexedDB („img:“+assetId). */
-type ImageItem = { id: string; blockId: string; assetId: string; x: number; y: number; w: number; h: number };
+type ImageItem = { id: string; blockId: string; assetId: string; x: number; y: number; w: number; h: number; tint?: string }; // tint: Bild einfärben (z. B. kopierter PDF-Ausschnitt)
 /** Notizzettel: verschiebbar, einklappbar, eigene Farbe; x/y relativ zum Block wie Striche */
 type Sticky = { id: string; blockId: string; x: number; y: number; w: number; text: string; color: string; folded?: boolean };
 /** Audioaufnahme zur Notiz; die Tondaten liegen in IndexedDB („audio:“+id) */
@@ -196,48 +197,6 @@ const shapePts = (kind: Shape, a: { x: number; y: number }, b: { x: number; y: n
   return [P(a.x, a.y), P(b.x, b.y), P(b.x - L * Math.cos(ang - 0.5), b.y - L * Math.sin(ang - 0.5)), P(b.x, b.y), P(b.x - L * Math.cos(ang + 0.5), b.y - L * Math.sin(ang + 0.5))];
 };
 
-const simplifyPoints = (pts: Pt[], tolerance: number): Pt[] => {
-  if (pts.length < 3) return pts;
-  const keep = new Uint8Array(pts.length), stack: [number, number][] = [[0, pts.length - 1]];
-  keep[0] = keep[pts.length - 1] = 1;
-  while (stack.length) {
-    const [a, b] = stack.pop()!;
-    const p = pts[a], q = pts[b], dx = q.x - p.x, dy = q.y - p.y, den = dx * dx + dy * dy;
-    let far = tolerance, index = -1;
-    for (let i = a + 1; i < b; i++) {
-      const t = den ? clamp(((pts[i].x - p.x) * dx + (pts[i].y - p.y) * dy) / den, 0, 1) : 0;
-      const dist = Math.hypot(pts[i].x - (p.x + t * dx), pts[i].y - (p.y + t * dy));
-      if (dist > far) { far = dist; index = i; }
-    }
-    if (index >= 0) { keep[index] = 1; stack.push([a, index], [index, b]); }
-  }
-  return pts.filter((_, i) => keep[i] === 1);
-};
-
-const recognizeShape = (pts: Pt[]): Shape | null => {
-  if (pts.length < 3) return null;
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, pathLength = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const p = pts[i]; x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y);
-    if (i) pathLength += Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y);
-  }
-  const w = x1 - x0, h = y1 - y0, diag = Math.hypot(w, h);
-  if (diag < 16) return null;
-  const closed = Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) < Math.max(12, diag * 0.16);
-  if (closed) {
-    const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length, cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
-    const radii = pts.map((p) => Math.hypot(p.x - cx, p.y - cy)), mean = radii.reduce((a, b) => a + b, 0) / radii.length;
-    const variation = Math.sqrt(radii.reduce((s, r) => s + (r - mean) ** 2, 0) / radii.length) / Math.max(1, mean);
-    if (variation < 0.2 && w / Math.max(1, h) > 0.68 && w / Math.max(1, h) < 1.48) return "ellipse";
-    const open = pts.slice(0, -1), corners = simplifyPoints([...open, open[0]], Math.max(3, diag * 0.055));
-    const count = corners.length > 1 && Math.hypot(corners[0].x - corners[corners.length - 1].x, corners[0].y - corners[corners.length - 1].y) < diag * 0.1 ? corners.length - 1 : corners.length;
-    if (count === 3) return "triangle";
-    if (count === 4 || count === 5) return "rect";
-    return null;
-  }
-  const direct = Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y);
-  return pathLength > 0 && direct / pathLength > 0.91 ? "line" : null;
-};
 
 /** Offener, eckiger Linienzug (Leitung mit Knicken): gerade Segmente, Eckpunkte und Winkel bleiben wie gezeichnet. */
 const perfectPolyline = (s: Stroke, options?: PolylineOptions): Stroke | null => {
@@ -247,7 +206,8 @@ const perfectPolyline = (s: Stroke, options?: PolylineOptions): Stroke | null =>
   const corners = recognizePolyline(s.pts, { maxSegments: 5, minSegment: 24, ...options });
   return corners ? { ...s, pts: corners.map((c) => ({ x: c.x, y: c.y, p: 0.5 })), raw: true } : null;
 };
-const perfectStroke = (s: Stroke): Stroke | null => {
+const perfectStroke = (s0: Stroke): Stroke | null => {
+  const s = { ...s0, pts: stripEndHooks(s0.pts) };
   const kind = recognizeShape(s.pts);
   if (!kind) return perfectPolyline(s);
   if (kind === "line") { const bent = perfectPolyline(s); if (bent) return bent; } // langer Strich mit deutlichem Knick ist eine Leitung, keine Gerade
@@ -331,11 +291,12 @@ type TouchGesture = {
   pinch?: { d0: number; z0: number; docX: number; docY: number; locked: boolean };
 };
 // Globale Zwischenablage auf Modul-Ebene (überlebt Notizwechsel); ABSOLUTE Koordinaten, blockId ""
-const sharedClip: { noteId: string; strokes: Stroke[]; texts: TextField[] } = { noteId: "", strokes: [], texts: [] };
+type ClipImage = { assetId: string; x: number; y: number; w: number; h: number; tint?: string }; // absolute Koordinaten
+const sharedClip: { noteId: string; strokes: Stroke[]; texts: TextField[]; images: ClipImage[] } = { noteId: "", strokes: [], texts: [], images: [] };
 let clipWrite: Promise<void> = Promise.resolve();
-const clipSize = () => sharedClip.strokes.length + sharedClip.texts.length;
+const clipSize = () => sharedClip.strokes.length + sharedClip.texts.length + sharedClip.images.length;
 const persistClip = () => { // Arrays werden nie verändert, nur ersetzt → der Schnappschuss bleibt konsistent
-  const snapshot = { noteId: sharedClip.noteId, strokes: sharedClip.strokes, texts: sharedClip.texts };
+  const snapshot = { noteId: sharedClip.noteId, strokes: sharedClip.strokes, texts: sharedClip.texts, images: sharedClip.images };
   clipWrite = clipWrite.then(() => kvSet("clip", snapshot)).catch(() => {});
 };
 const textH = (t: TextField) => Math.max(t.height, t.fontSize * 1.5); // tatsächliche Höhe der textarea
@@ -731,6 +692,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const strokes = useRef<Stroke[]>([]);
   const cur = useRef<Stroke | null>(null);
   const lasso = useRef<{ x: number; y: number }[] | null>(null);
+  const lastLasso = useRef<{ x: number; y: number }[] | null>(null); // letzte Lasso-Schleife (absolut) – für „PDF-Ausschnitt kopieren“
   const sel = useRef<Set<string>>(new Set());
   const drag = useRef<{ x: number; y: number } | null>(null);
   const dragOff = useRef({ x: 0, y: 0 });
@@ -1043,6 +1005,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   };
   const HOLD_MS = 450;    // Haltezeit bis zum Glätten (Stift bleibt unten)
   const HOLD_UP_MS = 380; // Stift so lange ruhig gehalten und dann abgesetzt – zählt ebenfalls als „Halten“
+  const HOLD_CANCEL_MS = 120; // iPadOS hat den ruhenden Stift abgebrochen (pointercancel): schon so kurze Ruhe zählt als „Halten“
   const HOLD_RADIUS = 6;  // Bildschirm-px: so weit darf der Stift beim „Halten“ zittern
   const holdAt = useRef(0); // Zeitpunkt der letzten echten Bewegung (Bezugspunkt fürs Halten)
   const cancelSmartHold = () => { if (smartHoldTimer.current) clearTimeout(smartHoldTimer.current); smartHoldTimer.current = undefined; };
@@ -1188,7 +1151,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         await clipWrite; // laufende Schreibvorgänge zuerst abwarten
         if (clipSize() === 0) { // nur nach einem Neustart aus der DB laden; im Speicher ist sonst alles aktueller
           const c = await kvGet<typeof sharedClip>("clip");
-          if (c && Array.isArray(c.strokes) && Array.isArray(c.texts)) { sharedClip.noteId = c.noteId ?? ""; sharedClip.strokes = c.strokes; sharedClip.texts = c.texts; }
+          if (c && Array.isArray(c.strokes) && Array.isArray(c.texts)) { sharedClip.noteId = c.noteId ?? ""; sharedClip.strokes = c.strokes; sharedClip.texts = c.texts; sharedClip.images = Array.isArray(c.images) ? c.images : []; }
         }
         setClipCount(clipSize());
         loaded.current = true; setReady((n) => n + 1); loadWarn.current = loadNote; setSaved(loadNote || "Gespeichert");
@@ -1351,7 +1314,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         ctx.lineTo(P[n - 1].x + ox, top + P[n - 1].y);
       }
     };
-    if (s.fill && s.raw && n > 2) { // gefüllte Form: zarte Fläche in der Stiftfarbe unter dem Umriss
+    if (s.fill && n > 2) { // gefüllte Form (auch frei gezeichnete, per Lasso gefüllte Schleife): zarte Fläche in der Stiftfarbe unter dem Umriss
       ctx.save(); ctx.setLineDash([]); ctx.globalAlpha *= 0.22; ctx.beginPath(); ctx.moveTo(P[0].x + ox, top + P[0].y);
       for (let i = 1; i < n; i++) ctx.lineTo(P[i].x + ox, top + P[i].y);
       ctx.closePath(); ctx.fill(); ctx.restore();
@@ -2386,7 +2349,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         const pts = cur.current.pts, last = pts[pts.length - 1], ly = d.y - topsRef.current[cur.current.blockId], md = MIN_DIST / zoomRef.current;
         // Stabilisierung je nach Tempo: langsame Züge werden ruhig (kein Wackeln), schnelle Schrift bleibt direkt am Stift
         // Ruhige Handschrift wie früher: fester Tiefpass je Punkt (die Linie folgt dem Stift weich, ohne Zittern)
-        const f = inkSmoothingRef.current > 0 ? stabilize(last, { x: d.x, y: ly }, liveSmooth()) : { x: d.x, y: ly };
+        const f = inkSmoothingRef.current > 0 ? stabilize(last, { x: d.x, y: ly }, liveSmooth(), zoomRef.current) : { x: d.x, y: ly };
         const ddx = f.x - last.x, ddy = f.y - last.y;
         if (ddx * ddx + ddy * ddy >= md * md) { // Mikro-Zittern überspringen
           const rawP = e.pointerType === "pen" ? (ev.pressure > 0 ? ev.pressure : last.p) : 0.5;
@@ -2424,7 +2387,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       if (pe && pe.length) {
         const fc = { ...inkFilter.current }, top = topsRef.current[live.blockId] ?? 0, lp = live.pts[live.pts.length - 1].p;
         let prev: { x: number; y: number } = live.pts[live.pts.length - 1]; void fc;
-        predicted.current = pe.slice(0, 3).map((pv) => { const d = toDoc(pv.clientX, pv.clientY), q = inkSmoothingRef.current > 0 ? stabilize(prev, { x: d.x, y: d.y - top }, liveSmooth()) : { x: d.x, y: d.y - top }; prev = q; return { x: q.x, y: q.y, p: lp }; });
+        predicted.current = pe.slice(0, 3).map((pv) => { const d = toDoc(pv.clientX, pv.clientY), q = inkSmoothingRef.current > 0 ? stabilize(prev, { x: d.x, y: d.y - top }, liveSmooth(), zoomRef.current) : { x: d.x, y: d.y - top }; prev = q; return { x: q.x, y: q.y, p: lp }; });
       } else predicted.current = null;
     }
     if ((xf.current || drag.current) && textFields.current.some((t) => sel.current.has(t.id))) bump(); // Textfeld-Vorschau
@@ -2432,6 +2395,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   };
   const onUp = (e: React.PointerEvent) => {
     if (e.pointerType === "touch") { if (!IS_IOS) touchUp(e); return; }
+    // Stift abgehoben: der Radierkreis gehört nicht mehr an die alte Stelle (iPad ohne Schwebe-Erkennung ließ ihn dort stehen).
+    // Schwebt der Stift weiter über dem Glas, setzt die nächste pointermove-Meldung den Kreis wieder.
+    if (e.pointerType === "pen" && hover.current) { hover.current = null; schedule(); }
     if (e.pointerType === "pen") { penActive.current = false; penGuardUntil.current = performance.now() + PEN_GUARD_MS; releaseScrollLock(); } // kurz danach gelten neue Fingerkontakte noch als Handballen
     if (viewPan.current) { if (viewPan.current.id === e.pointerId) viewPan.current = null; return; }
     if (laserDown.current || tool === "laser") { laserDown.current = false; return; }
@@ -2446,8 +2412,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       if (long) { strokes.current = [...strokes.current, t.tape === "freihand" && t.pts.length > 3 ? { ...t, pts: smoothStroke(t.pts, 0.6, 1 / zoomRef.current) } : t]; pushHist(before.current); }
       bump(); schedule(); return;
     }
-    // Ruhig gehalten und dann abgesetzt (oder iPadOS hat den ruhenden Stift abgebrochen): jetzt glätten
-    if (smartHoldTimer.current && cur.current && !snapInfo.current && performance.now() - holdAt.current >= HOLD_UP_MS) applySmartHold();
+    // Ruhig gehalten und dann abgesetzt (oder iPadOS hat den ruhenden Stift abgebrochen): jetzt glätten.
+    // iPadOS bricht einen ruhenden Apple Pencil oft schon nach 0,2–0,3 s ab (pointercancel) – also bevor HOLD_UP_MS erreicht ist.
+    // Ein Abbruch bei ruhendem Stift heißt praktisch immer „Halten“ (beim normalen Schreiben kommt pointerup), darum reicht dort eine kurze Ruhezeit.
+    const restedMs = performance.now() - holdAt.current;
+    if (smartHoldTimer.current && cur.current && !snapInfo.current && restedMs >= (e.type === "pointercancel" ? HOLD_CANCEL_MS : HOLD_UP_MS)) applySmartHold();
     cancelSmartHold();
     if (!gestureOn.current) return; // z. B. rechte Maustaste: es lief keine Geste
     const usedTool = gTool.current;
@@ -2535,9 +2504,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       const p = lasso.current[0], r = 10 / zoomRef.current;
       const hit = [...strokes.current].reverse().find((s) => strokeHit(s, topsRef.current[s.blockId] ?? 0, p.x, p.y, r, 1.5));
       sel.current = hit ? new Set([hit.id]) : new Set();
+      lastLasso.current = null;
       if (hit && lineEnds(hit)) flash("Linie ausgewählt · Endpunkt ziehen ändert den Winkel");
     } else if (lasso.current && lasso.current.length > 2) {
       const poly = lasso.current;
+      lastLasso.current = poly;
       const hitS = strokes.current.filter((s) => { const a = absPts(s); return a.filter((p) => inPoly(p, poly)).length > a.length / 2; }).map((s) => s.id);
       const hitT = textFields.current.filter((t) => { // Textfeld gilt als erfasst, wenn alle 4 Ecken seiner Box im Lasso liegen
         const r = textRect(t);
@@ -3128,7 +3099,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         const t = (topsRef.current[im.blockId] ?? 0) + im.y;
         if (t + im.h < y0 || t > y0 + TH) continue;
         const bm = await imageOf(im.assetId);
-        if (bm) ctx.drawImage(bm, im.x, t, im.w, im.h);
+        if (bm && im.tint) { // eingefärbt: Form des Bildes behalten, Farbe ersetzen
+          const tc = document.createElement("canvas"); tc.width = bm.width; tc.height = bm.height;
+          const tx = tc.getContext("2d")!; tx.drawImage(bm, 0, 0); tx.globalCompositeOperation = "source-in"; tx.fillStyle = im.tint; tx.fillRect(0, 0, tc.width, tc.height);
+          ctx.drawImage(tc, im.x, t, im.w, im.h); tc.width = tc.height = 0;
+        } else if (bm) ctx.drawImage(bm, im.x, t, im.w, im.h);
       }
       const onTile = (s: Stroke) => { const st = topsRef.current[s.blockId] ?? 0, bb = bbox(s); return !(st + bb.y1 < y0 - 40 || st + bb.y0 > y0 + TH + 40); };
       // Textmarker wie auf dem Bildschirm: deckend in eine eigene Ebene, dann mit „multiply“ und fester Deckkraft
@@ -3260,20 +3235,130 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     textFields.current = textFields.current.filter((t) => !sel.current.has(t.id));
     sel.current = new Set(); pushHist(b0); bump(); schedule();
   };
+  /** Geschlossene Form (Kreis, Rechteck, frei gezeichnete Schleife …): nur solche lassen sich füllen. */
+  const isClosedStroke = (s: Stroke) => {
+    if (s.tape || s.pts.length < 3 || s.tool !== "pen") return false;
+    const a = s.pts[0], z = s.pts[s.pts.length - 1], bb = bbox(s);
+    return Math.hypot(z.x - a.x, z.y - a.y) <= Math.max(12, Math.hypot(bb.x1 - bb.x0, bb.y1 - bb.y0) * 0.2);
+  };
+  /** Lasso-Auswahl umfärben: Striche, Formen und Textfelder bekommen die gewählte Farbe (Tape behält die Papierfarbe). */
+  const recolorSel = (c: string) => {
+    if (!sel.current.size) return;
+    const b0 = snap();
+    strokes.current = strokes.current.map((x) => (sel.current.has(x.id) && !x.tape ? { ...x, color: c } : x));
+    textFields.current = textFields.current.map((t) => (sel.current.has(t.id) ? { ...t, color: c } : t));
+    pushHist(b0); bump(); schedule();
+  };
+  const selFillable = () => strokes.current.filter((x) => sel.current.has(x.id) && isClosedStroke(x));
+  /** Ausgewählte geschlossene Formen füllen bzw. die Füllung entfernen (sind schon alle gefüllt → leeren). */
+  const toggleFillSel = () => {
+    const targets = selFillable();
+    if (!targets.length) { flash("Keine geschlossene Form ausgewählt – nur Kreise, Rechtecke und geschlossene Schleifen lassen sich füllen"); return; }
+    const fillAll = targets.some((x) => !x.fill), ids = new Set(targets.map((x) => x.id)), b0 = snap();
+    strokes.current = strokes.current.map((x) => (ids.has(x.id) ? { ...x, fill: fillAll || undefined } : x));
+    pushHist(b0); bump(); schedule();
+    flash(fillAll ? "Form gefüllt · Farbe über die Farbpunkte ändern" : "Füllung entfernt");
+  };
+  /** Liegt die letzte Lasso-Schleife (auch teilweise) über einer PDF-Seite? */
+  const lassoOverPdf = () => {
+    const poly = lastLasso.current;
+    if (!poly) return false;
+    let y0 = Infinity, y1 = -Infinity; for (const p of poly) { y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
+    return blocksRef.current.some((b) => b.kind === "pdf" && (topsRef.current[b.id] ?? 0) < y1 && (topsRef.current[b.id] ?? 0) + b.height > y0);
+  };
+  /**
+   * Kopiert den PDF-Inhalt innerhalb der letzten Lasso-Schleife als Bild (3-fache Auflösung) in die Zwischenablage –
+   * zusammen mit den darin ausgewählten Strichen und Texten. Das weiße Papier wird durchsichtig, die Schrift bleibt in
+   * ihrer Farbe; so liegt der Ausschnitt sauber auf jedem Hintergrund und lässt sich später einfärben.
+   */
+  const copyPdfCut = async () => {
+    const poly = lastLasso.current;
+    if (!poly || poly.length < 3) return;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of poly) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
+    x0 = Math.max(0, Math.floor(x0)); x1 = Math.min(PAGE_W, Math.ceil(x1)); y0 = Math.floor(y0); y1 = Math.ceil(y1);
+    const w = x1 - x0, h = y1 - y0;
+    if (w < 4 || h < 4) return;
+    const S = Math.min(3, 4096 / Math.max(w, h)); // scharf, aber unter der Canvas-Grenze von iPadOS
+    const out = document.createElement("canvas"); out.width = Math.round(w * S); out.height = Math.round(h * S);
+    const ctx = out.getContext("2d");
+    if (!ctx) return;
+    setSaved("Ausschnitt wird kopiert …");
+    try {
+      ctx.save(); ctx.scale(S, S); ctx.translate(-x0, -y0);
+      ctx.beginPath(); poly.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.clip();
+      let drew = false;
+      for (const b of blocksRef.current) {
+        const top = topsRef.current[b.id] ?? 0;
+        if (b.kind !== "pdf" || top >= y1 || top + b.height <= y0) continue;
+        const doc = docs.current.get(b.docId!);
+        if (!doc) continue;
+        const page = await doc.getPage(b.pageNum!), base = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: (PAGE_W / base.width) * S });
+        const c = document.createElement("canvas"); c.width = vp.width; c.height = vp.height;
+        await page.render({ canvas: c, canvasContext: c.getContext("2d")!, viewport: vp } as Parameters<typeof page.render>[0]).promise;
+        ctx.drawImage(c, 0, top, PAGE_W, b.height);
+        c.width = c.height = 0; drew = true;
+      }
+      ctx.restore();
+      if (!drew) { flash("Unter dem Lasso liegt keine PDF-Seite"); return; }
+      // Papier durchsichtig machen: Deckkraft = Abstand zu Weiß, Farbe entsprechend zurückgerechnet
+      const data = ctx.getImageData(0, 0, out.width, out.height), px = data.data;
+      for (let i = 0; i < px.length; i += 4) {
+        if (!px[i + 3]) continue;
+        const a = 255 - Math.min(px[i], px[i + 1], px[i + 2]);
+        if (a < 8) { px[i + 3] = 0; continue; }
+        const f = 255 / a;
+        px[i] = clamp(Math.round(255 - (255 - px[i]) * f), 0, 255); px[i + 1] = clamp(Math.round(255 - (255 - px[i + 1]) * f), 0, 255); px[i + 2] = clamp(Math.round(255 - (255 - px[i + 2]) * f), 0, 255);
+        px[i + 3] = Math.round((a * px[i + 3]) / 255);
+      }
+      ctx.putImageData(data, 0, 0);
+      const blob = await new Promise<Blob | null>((r) => out.toBlob(r, "image/png"));
+      if (!blob) throw new Error("Bild konnte nicht erzeugt werden");
+      const assetId = uid();
+      await kvSet("img:" + assetId, blob);
+      setImgUrls((u) => ({ ...u, [assetId]: URL.createObjectURL(blob) }));
+      // ausgewählte Striche/Texte gehören mit dazu (copySel leert vorher die Bilder der Zwischenablage);
+      // ohne Auswahl darf nichts Altes aus der Zwischenablage mitkommen
+      if (sel.current.size) copySel(); else { sharedClip.strokes = []; sharedClip.texts = []; }
+      sharedClip.noteId = noteId;
+      sharedClip.images = [{ assetId, x: x0, y: y0, w, h }];
+      persistClip(); setClipCount(clipSize());
+      flash("PDF-Ausschnitt kopiert · an anderer Stelle „Einfügen“ tippen");
+    } catch (err) {
+      flash(isQuotaError(err) ? "Der Gerätespeicher ist voll – Ausschnitt nicht kopiert" : "Ausschnitt konnte nicht kopiert werden");
+    } finally { setSaved(""); out.width = out.height = 0; }
+  };
+  /** Ausgewähltes Bild (z. B. eingefügter PDF-Ausschnitt) einfärben; undefined = Originalfarben */
+  const tintSelImage = (c: string | undefined) => {
+    if (!selImg) return;
+    const b0 = snap();
+    imagesRef.current = imagesRef.current.map((im) => (im.id === selImg ? { ...im, tint: c } : im));
+    pushHist(b0); bump(); schedule();
+  };
+  /** Strichstärke und Schriftgröße der Auswahl ändern (Faktor > 1 = dicker/größer) */
+  const resizeSel = (f: number) => {
+    if (!sel.current.size) return;
+    const b0 = snap();
+    strokes.current = strokes.current.map((x) => (sel.current.has(x.id) && !x.tape ? { ...x, size: clamp(x.size * f, 0.3, 40) } : x));
+    textFields.current = textFields.current.map((t) => (sel.current.has(t.id) ? { ...t, fontSize: clamp(Math.round(t.fontSize * f), 8, 120) } : t));
+    pushHist(b0); bump(); schedule();
+  };
   const copySel = () => { // Auswahl mit absoluten Koordinaten in die globale Zwischenablage
     if (!sel.current.size) return;
     const top = (id: string) => topsRef.current[id] ?? 0;
     sharedClip.noteId = noteId;
     sharedClip.strokes = strokes.current.filter((x) => sel.current.has(x.id)).map((x) => ({ ...cloneStroke(x), blockId: "", pts: x.pts.map((p) => ({ ...p, y: top(x.blockId) + p.y })) }));
     sharedClip.texts = textFields.current.filter((t) => sel.current.has(t.id)).map((t) => ({ ...cloneText(t), blockId: "", y: top(t.blockId) + t.y }));
+    sharedClip.images = [];
     persistClip();
     setClipCount(clipSize()); bump();
   };
   const pasteClip = () => {
-    if (!sharedClip.strokes.length && !sharedClip.texts.length) return;
+    if (!clipSize()) return;
     let x0 = 1e9, y0 = 1e9;
     sharedClip.strokes.forEach((x) => x.pts.forEach((p) => { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); }));
     sharedClip.texts.forEach((t) => { x0 = Math.min(x0, t.x); y0 = Math.min(y0, t.y); });
+    sharedClip.images.forEach((im) => { x0 = Math.min(x0, im.x); y0 = Math.min(y0, im.y); });
     // gleiche Notiz: +30 px; andere Notiz: oben links im sichtbaren Bereich
     const same = sharedClip.noteId === noteId, dx = same ? 30 : 40 - x0, dy = same ? 30 : scRef.current!.scrollTop / zoomRef.current + 40 - y0;
     const b0 = snap();
@@ -3281,9 +3366,16 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const pt = sharedClip.texts.map((t) => movedText(cloneText(t), dx, dy));
     strokes.current = [...strokes.current, ...ps];
     textFields.current = [...textFields.current, ...pt];
+    const pi: ImageItem[] = sharedClip.images.map((im) => { // Bild/PDF-Ausschnitt: Block = der, in dem seine Oberkante liegt
+      const ax = clamp(im.x + dx, 0, Math.max(0, PAGE_W - im.w)), ay = Math.max(0, im.y + dy), b = blockAt(ay);
+      growTail(ay + im.h);
+      return { id: uid(), blockId: b.id, assetId: im.assetId, x: ax, y: ay - (topsRef.current[b.id] ?? 0), w: im.w, h: im.h, tint: im.tint };
+    });
+    if (pi.length) { imagesRef.current = [...imagesRef.current, ...pi]; setSelImg(pi[pi.length - 1].id); }
     sharedClip.noteId = noteId; // weiteres Einfügen versetzt erneut
     sharedClip.strokes = sharedClip.strokes.map((x) => ({ ...x, pts: x.pts.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })) }));
     sharedClip.texts = sharedClip.texts.map((t) => ({ ...t, x: t.x + dx, y: t.y + dy }));
+    sharedClip.images = sharedClip.images.map((im) => ({ ...im, x: im.x + dx, y: im.y + dy }));
     persistClip(); setClipCount(clipSize());
     setTool("lasso");
     sel.current = new Set([...ps, ...pt].map((x) => x.id));
@@ -3305,7 +3397,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   });
 
   const clipFilled = clipCount > 0;
-  const showBar = !readOnly && (sel.current.size > 0 || (tool === "lasso" && clipFilled));
+  const showBar = !readOnly && (sel.current.size > 0 || !!selImg || (tool === "lasso" && (clipFilled || lassoOverPdf())));
   // pointerdown feuert sofort (keine 300-ms-Klickverzögerung) und gilt für Finger, Stift und Maus
   const abtn = (label: string, on: () => void, off: boolean) => (
     <button key={label} disabled={off} style={{ touchAction: "manipulation" }}
@@ -3413,10 +3505,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </div>; })}
     </div>
   );
-  const slider = (value: number, set: (v: number) => void, label: string) => (
+  const slider = (value: number, set: (v: number) => void, label: string, shown?: (v: number) => string) => (
     <label className="xnts-ctx__slider" title={label}>
       <input type="range" min={0.5} max={12} step={0.5} value={value} onChange={(e) => set(+e.target.value)} aria-label={label} />
-      <span>{value.toFixed(1).replace(".", ",")} px</span>
+      <span>{shown ? shown(value) : `${value.toFixed(1).replace(".", ",")} px`}</span>
     </label>
   );
   const CtxSep = () => <span className="xnts-ctx__sep" aria-hidden="true" />;
@@ -3532,7 +3624,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       <CtxSep />
       <div className="xnts-ctx__group" role="group" aria-label="Radierergröße">
         {([["klein", 1.5], ["mittel", 2.5], ["groß", 5]] as const).map(([l, v]) => sizeDot(v, Math.abs(eraserSize - v) < 0.01, `Radierergröße ${l}`, () => { setEraserSize(v); eraserPreviewUntil.current = performance.now() + 1200; schedule(); window.setTimeout(schedule, 1250); }, true))}
-        {slider(eraserSize, setEraserSize, "Radierergröße frei einstellen")}
+        {slider(eraserSize, setEraserSize, "Radierergröße frei einstellen", (v) => `${Math.round((6 + v * 3) * 2)} px`) /* echter Durchmesser des Radierkreises (eraseR) */}
       </div>
       <CtxSep />
       <button type="button" role="switch" aria-checked={scribbleEraseEnabled} className="xnts-ctx__switch" onClick={() => setScribbleEraseEnabled(!scribbleEraseEnabled)} title="Wenn an: Mit Stift oder Marker über etwas kritzeln löscht es">
@@ -3878,6 +3970,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </div>}
         <div ref={scRef} className="xnts-canvas-scroll flex-1 min-w-0 overflow-auto relative" style={{ touchAction: IS_IOS ? "pan-x pan-y" : "none", WebkitOverflowScrolling: "touch", cursor: tool === "laser" ? "none" : readOnly ? "grab" : tool === "lasso" ? "crosshair" : tool === "eraser" ? "none" : tool === "text" ? "text" : tool === "sticky" ? "copy" : tool === "space" ? "row-resize" : "default" }}
           onPointerDownCapture={() => { if (selImg) setSelImg(null); }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+          onPointerLeave={(e) => { if (e.pointerType !== "touch" && !gestureOn.current && hover.current) { hover.current = null; schedule(); } }}
           onLostPointerCapture={(e) => { if (e.pointerType !== "touch" && gestureOn.current && e.pointerId === penPointer.current) finishDangling(e); }}
           onContextMenu={(e) => e.preventDefault() /* Stift-Seitentaste und „Gedrückt halten“ unter Windows öffnen sonst das Kontextmenü und brechen den Strich ab */}
           onDoubleClick={(e) => {
@@ -3928,7 +4021,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               {imagesRef.current.map((im) => { const on = selImg === im.id, editable = canEdit && tool === "lasso" && !pdfDeleteMode;
                 return <div key={im.id} className={"xnts-img" + (on ? " is-selected" : "")} style={{ left: im.x, top: (tops[im.blockId] ?? 0) + im.y, width: im.w, height: im.h, pointerEvents: editable ? "auto" : "none", cursor: editable ? "move" : undefined }}
                   onPointerDown={(e) => startImageDrag(e, im, "move")}>
-                  {imgUrls[im.assetId] ? <img src={imgUrls[im.assetId]} alt="" draggable={false} /> : <span className="xnts-img__ph">Bild wird geladen …</span>}
+                  {imgUrls[im.assetId]
+                    ? im.tint
+                      ? <div aria-hidden="true" style={{ width: "100%", height: "100%", backgroundColor: im.tint, WebkitMaskImage: `url(${imgUrls[im.assetId]})`, maskImage: `url(${imgUrls[im.assetId]})`, WebkitMaskSize: "100% 100%", maskSize: "100% 100%", WebkitMaskRepeat: "no-repeat", maskRepeat: "no-repeat" }} />
+                      : <img src={imgUrls[im.assetId]} alt="" draggable={false} />
+                    : <span className="xnts-img__ph">Bild wird geladen …</span>}
                   {on && editable && <>
                     <button type="button" className="xnts-img__del" style={{ transform: `scale(${1 / zoom})` }} title="Bild entfernen (Entf)" aria-label="Bild entfernen" onPointerDown={(e) => e.stopPropagation()} onClick={() => deleteImage(im.id)}>✕</button>
                     <span className="xnts-img__handle" style={{ transform: `scale(${1 / zoom})` }} title="Ziehen: Größe ändern" onPointerDown={(e) => startImageDrag(e, im, "resize")} />
@@ -4118,11 +4215,26 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </form>
       </div>}
       {showBar && (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-6 z-30 flex gap-2 p-2 rounded-2xl bg-white/95 border border-slate-200 shadow-xl select-none"
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-6 z-30 flex flex-wrap justify-center items-center gap-2 p-2 rounded-2xl bg-white/95 border border-slate-200 shadow-xl select-none max-w-[calc(100%-24px)]"
           style={{ marginBottom: "env(safe-area-inset-bottom, 0px)", touchAction: "manipulation" }}>
+          {tool === "lasso" && lassoOverPdf() && abtn("PDF-Ausschnitt kopieren", () => void copyPdfCut(), false)}
           {abtn("Kopieren", copySel, sel.current.size === 0)}
           {abtn("Einfügen", pasteClip, !clipFilled)}
           {abtn("Löschen", deleteSel, sel.current.size === 0)}
+          {(sel.current.size > 0 || !!selImg) && <>
+            <span className="w-px self-stretch bg-slate-200 mx-1" aria-hidden="true" />
+            {colorSlots.map((c) => (
+              <button key={"sel-" + c} type="button" aria-label={`Auswahl ${c} färben`} title="Auswahl in dieser Farbe" style={{ touchAction: "manipulation", backgroundColor: c }}
+                onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); if (selImg) tintSelImage(c); if (sel.current.size) recolorSel(c); }}
+                className="w-12 h-12 rounded-full border-2 border-white shadow ring-1 ring-slate-300 active:scale-95" />
+            ))}
+            {selImg && imagesRef.current.find((im) => im.id === selImg)?.tint && abtn("Originalfarbe", () => tintSelImage(undefined), false)}
+            {sel.current.size > 0 && <>
+              {abtn("Dünner", () => resizeSel(0.8), false)}
+              {abtn("Dicker", () => resizeSel(1.25), false)}
+              {abtn(selFillable().length && selFillable().every((x) => x.fill) ? "Leeren" : "Füllen", toggleFillSel, selFillable().length === 0)}
+            </>}
+          </>}
         </div>
       )}
       {pageDialog && <PageSelectDialog {...pageDialog} />}

@@ -1,10 +1,11 @@
 {
   "name": "notizen-app",
   "private": true,
-  "version": "1.0.24",
+  "version": "1.0.25",
   "type": "module",
   "scripts": {
     "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "check": "npm test && npm run build:solo && npm run build",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "build:solo": "tsc -b && vite build --mode solo",

@@ -122,12 +122,20 @@ test("smoothInk: Start und Ende bleiben exakt stehen, Druck bleibt erhalten, Anz
 });
 
 test("smoothInk: verringert Zittern deutlich, ohne den Strich zu verschieben", () => {
+  // Zoom 1/3: 3 Einheiten Punktabstand = 1 Bildschirm-px → langsame Schrift, volle Glättung
   const pts = walk([[0, 0], [300, 60]], 3, 3, 4);
-  const out = smoothInk(pts, 1);
+  const out = smoothInk(pts, 1, 3);
   assert.ok(roughness(out) < roughness(pts) * 0.5, `${roughness(out)} vs. ${roughness(pts)}`);
   let maxShift = 0; out.forEach((q, i) => (maxShift = Math.max(maxShift, Math.hypot(q.x - pts[i].x, q.y - pts[i].y))));
   assert.ok(maxShift < 6, `Verschiebung ${maxShift}`);
-  assert.ok(roughness(smoothInk(pts, 0.25)) > roughness(out)); // schwächere Stufe glättet weniger
+  assert.ok(roughness(smoothInk(pts, 0.25, 3)) > roughness(out)); // schwächere Stufe glättet weniger
+});
+
+test("smoothInk: weit auseinanderliegende Punkte (schnelle Schrift) werden kaum verschoben", () => {
+  const pts = walk([[0, 0], [300, 60]], 8, 3, 4); // Zoom 1: alle 8 px ein Punkt
+  const out = smoothInk(pts, 1);
+  let maxShift = 0; out.forEach((q, i) => (maxShift = Math.max(maxShift, Math.hypot(q.x - pts[i].x, q.y - pts[i].y))));
+  assert.ok(maxShift < 0.3, `Verschiebung ${maxShift}`);
 });
 
 test("smoothInk: geschützte Ecken bleiben als Ecken erhalten (Buchstaben/Winkel verrunden nicht)", () => {
@@ -315,4 +323,83 @@ test("smoothStroke: Handschrift wird nicht verformt (Verschiebung bleibt klein)"
   const out = smoothStroke(curve, 1);
   let maxShift = 0; out.forEach((q, i) => (maxShift = Math.max(maxShift, Math.hypot(q.x - curve[i].x, q.y - curve[i].y))));
   assert.ok(maxShift < 0.6, `Verschiebung ${maxShift}`);
+});
+
+/* ───────── Schnelle Handschrift: Live-Stabilisierung + Nachglättung ───────── */
+// Schreibschrift mit Schlaufen (r ≈ 9 px): Trochoide x = 4t − 9·sin t, y = −9·cos t. Bei Zoom 1 sind Einheiten = Bildschirm-px.
+const cursive = (t: number) => ({ x: 4 * t - 9 * Math.sin(t), y: -9 * Math.cos(t) });
+const T_END = 6 * 2 * Math.PI; // sechs Schlaufen
+/** Echte Bahn sehr fein (≈ 0,05 px) – Bezug für die Abweichung. */
+const truePath = (() => { const out: { x: number; y: number }[] = []; for (let t = 0; t <= T_END; t += 0.002) out.push(cursive(t)); return out; })();
+/** Stiftmeldungen entlang der Bahn alle `gap` px (schnelle Schrift = großer Abstand). */
+const sampleCursive = (gap: number) => {
+  const out: InkPoint[] = [pt(cursive(0).x, cursive(0).y)];
+  let acc = 0;
+  for (let i = 1; i < truePath.length; i++) {
+    acc += Math.hypot(truePath[i].x - truePath[i - 1].x, truePath[i].y - truePath[i - 1].y);
+    if (acc >= gap) { out.push(pt(truePath[i].x, truePath[i].y)); acc = 0; }
+  }
+  return out;
+};
+/** Abstand eines Punkts zur echten Bahn (feiner Polygonzug). */
+const distToPath = (q: { x: number; y: number }) => {
+  let best = Infinity;
+  for (let i = 1; i < truePath.length; i++) {
+    const a = truePath[i - 1], b = truePath[i], dx = b.x - a.x, dy = b.y - a.y, den = dx * dx + dy * dy;
+    const t = den ? Math.min(1, Math.max(0, ((q.x - a.x) * dx + (q.y - a.y) * dy) / den)) : 0;
+    best = Math.min(best, Math.hypot(q.x - a.x - t * dx, q.y - a.y - t * dy));
+  }
+  return best;
+};
+/** Stand bis 1.0.24 (Referenz): fester Tiefpass je Punkt und volle 1-2-1-Mischung – nur zum Vergleich hier nachgebaut. */
+const stabilizeOld = (last: { x: number; y: number }, target: { x: number; y: number }, strength: number) => {
+  const k = 1 - Math.min(1, Math.max(0, strength)) * 0.4;
+  return { x: last.x + (target.x - last.x) * k, y: last.y + (target.y - last.y) * k };
+};
+/** Wie NoteCanvas beim Schreiben (Regler 50 %, Zoom 1): Stabilisierung live, Mikro-Zittern < 0,8 px überspringen, dann inkFinish. */
+const writeInk = (raw: InkPoint[], old = false) => {
+  const s = 0.5, live = Math.min(1, s * 1.5), pts: InkPoint[] = [raw[0]];
+  for (const target of raw.slice(1)) {
+    const last = pts[pts.length - 1], f = old ? stabilizeOld(last, target, live) : stabilize(last, target, live, 1);
+    if (Math.hypot(f.x - last.x, f.y - last.y) >= 0.8) pts.push(pt(f.x, f.y));
+  }
+  const strokeSmoothed = smoothStroke(pts, Math.min(1, s * 1.3 + 0.1), 1);
+  return { live: pts, done: old ? smoothInkOld(strokeSmoothed, Math.min(1, s + 0.15)) : smoothInk(strokeSmoothed, Math.min(1, s + 0.15), 1) };
+};
+const smoothInkOld = (pts: InkPoint[], strength: number): InkPoint[] => {
+  // smoothInk ohne Abstandsgewichtung (Stand bis 1.0.24)
+  let cur = pts;
+  const n = pts.length, passes = Math.round(Math.min(1, Math.max(0, strength)) * 4);
+  if (n < 4 || passes === 0) return pts;
+  const reach = 6, corner = new Uint8Array(n), cosLimit = Math.cos((62 * Math.PI) / 180);
+  for (let i = 1; i < n - 1; i++) {
+    let j = i - 1, k = i + 1;
+    while (j > 0 && Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y) < reach) j--;
+    while (k < n - 1 && Math.hypot(pts[k].x - pts[i].x, pts[k].y - pts[i].y) < reach) k++;
+    const ax = pts[i].x - pts[j].x, ay = pts[i].y - pts[j].y, bx = pts[k].x - pts[i].x, by = pts[k].y - pts[i].y;
+    const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+    if (la >= reach && lb >= reach && (ax * bx + ay * by) / (la * lb) < cosLimit) corner[i] = 1;
+  }
+  for (let pass = 0; pass < passes; pass++) {
+    const next: InkPoint[] = new Array(n); next[0] = cur[0]; next[n - 1] = cur[n - 1];
+    for (let i = 1; i < n - 1; i++) next[i] = corner[i] ? cur[i] : { x: (cur[i - 1].x + 2 * cur[i].x + cur[i + 1].x) / 4, y: (cur[i - 1].y + 2 * cur[i].y + cur[i + 1].y) / 4, p: cur[i].p };
+    cur = next;
+  }
+  return cur;
+};
+const maxDev = (q: { x: number; y: number }[]) => q.reduce((m, p) => Math.max(m, distToPath(p)), 0);
+
+test("Handschrift-Glättung: Schlaufen (r ≈ 9 px) bleiben bei schneller Schrift auf der Bahn", () => {
+  for (const gap of [1, 4, 8, 12]) {
+    const raw = sampleCursive(gap), now = maxDev(writeInk(raw).done);
+    assert.ok(now <= 0.7, `Punktabstand ${gap} px: Abweichung ${now.toFixed(2)} px`);
+  }
+  // zum Vergleich: bei 12 px Punktabstand wich die alte Glättung mehrere Pixel ab
+  assert.ok(maxDev(writeInk(sampleCursive(12), true).done) > 4);
+});
+
+test("Handschrift-Glättung: langsame Schrift (1 px Punktabstand) bleibt exakt wie vorher", () => {
+  const raw = sampleCursive(1), now = writeInk(raw), before = writeInk(raw, true);
+  assert.equal(now.live.length, before.live.length);
+  now.done.forEach((q, i) => assert.ok(Math.hypot(q.x - before.done[i].x, q.y - before.done[i].y) < 1e-9, `Punkt ${i} verschoben`));
 });

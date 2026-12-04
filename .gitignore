@@ -16,3 +16,7 @@ dist/
 /android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
 /android/app/src/main/res/values/ic_launcher_background.xml
 /ios/App/App/Assets.xcassets/AppIcon.appiconset/
+
+# Arbeitsdateien (nicht veröffentlichen)
+CLAUDE_CODE_AUFTRAG.md
+*.patch

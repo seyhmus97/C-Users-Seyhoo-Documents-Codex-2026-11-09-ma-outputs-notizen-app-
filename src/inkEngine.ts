@@ -49,8 +49,16 @@ export const fountainTaper = (index: number, count: number, taperStart = true, t
  * Live-Stabilisierung: der neue Punkt folgt dem Stift verzögert (Tiefpass).
  * strength 0 = aus (Punkt = Stiftposition), 1 = sehr ruhig.
  */
-export const stabilize = (last: { x: number; y: number }, target: { x: number; y: number }, strength: number) => {
-  const k = 1 - clamp(strength, 0, 1) * 0.4;
+export const stabilize = (last: { x: number; y: number }, target: { x: number; y: number }, strength: number, pxPerUnit?: number) => {
+  let amount = clamp(strength, 0, 1) * 0.4;
+  // Tempo-Ausgleich: ein fester Tiefpass JE PUNKT hinkt bei schneller Schrift (Punkte 5–12 px auseinander) mehrere Pixel
+  // hinterher – Schlaufen werden gestaucht und beim Absetzen springt das Ende zum Stift (Haken). Darum wirkt er nur bei
+  // kleinen Schritten (≤ 2 Bildschirm-px, langsame Züge = dort entsteht das Zittern) voll und lässt bei großen nach.
+  if (pxPerUnit) {
+    const stepPx = Math.hypot(target.x - last.x, target.y - last.y) * pxPerUnit;
+    if (stepPx > 2) amount *= 2 / stepPx;
+  }
+  const k = 1 - amount;
   return { x: last.x + (target.x - last.x) * k, y: last.y + (target.y - last.y) * k };
 };
 
@@ -105,14 +113,23 @@ export const smoothInk = (pts: InkPoint[], strength: number, scale = 1): InkPoin
     const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
     if (la >= reach && lb >= reach && (ax * bx + ay * by) / (la * lb) < cosLimit) corner[i] = 1;
   }
+  // Mittel über Nachbar-PUNKTE wirkt über eine Strecke, die mit dem Punktabstand wächst: bei schneller Schrift
+  // (weit auseinanderliegende Punkte) würden kleine Schlaufen gestaucht und verbogen. Darum je Punkt nur so stark
+  // mischen, wie die Nachbarn nah liegen – bei ≤ 1,5 Bildschirm-px voll (langsame Schrift wie bisher), darüber schwächer.
+  // Hoch 3: bei 4 px Abstand bleiben ≈ 5 % Mischung – Schlaufen weichen dann ≤ 0,7 px ab (mit Hoch 2 waren es 0,85 px).
+  const near = 1.5 * scale, mix = new Float64Array(n);
+  for (let i = 1; i < n - 1; i++) {
+    const gap = (Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) + Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y)) / 2;
+    mix[i] = gap <= near ? 1 : (near / gap) ** 3;
+  }
   let cur = pts;
   for (let pass = 0; pass < passes; pass++) {
     const next: InkPoint[] = new Array(n);
     next[0] = cur[0]; next[n - 1] = cur[n - 1];
     for (let i = 1; i < n - 1; i++) {
-      next[i] = corner[i]
-        ? cur[i]
-        : { x: (cur[i - 1].x + 2 * cur[i].x + cur[i + 1].x) / 4, y: (cur[i - 1].y + 2 * cur[i].y + cur[i + 1].y) / 4, p: cur[i].p };
+      if (corner[i]) { next[i] = cur[i]; continue; }
+      const m = mix[i], ax = (cur[i - 1].x + 2 * cur[i].x + cur[i + 1].x) / 4, ay = (cur[i - 1].y + 2 * cur[i].y + cur[i + 1].y) / 4;
+      next[i] = { x: cur[i].x + (ax - cur[i].x) * m, y: cur[i].y + (ay - cur[i].y) * m, p: cur[i].p };
     }
     cur = next;
   }
