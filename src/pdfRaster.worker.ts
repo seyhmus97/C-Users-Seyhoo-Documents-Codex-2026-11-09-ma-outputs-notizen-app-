@@ -3,7 +3,7 @@
 import * as pdfjs from "pdfjs-dist";
 
 /** pages: nur diese Seiten (1-basiert) rendern – z. B. bei selektivem Import; fehlt die Liste, werden alle Seiten gerendert. */
-export type RasterIn = { type: "start"; data: ArrayBuffer; width: number; quality: number; pages?: number[] };
+export type RasterIn = { type: "start"; data: ArrayBuffer; width: number; quality: number; pages?: number[]; password?: string }; // password: passwortgeschützte PDF
 export type RasterOut =
   | { type: "page"; pageNum: number; numPages: number; blob: Blob }
   | { type: "done" }
@@ -43,7 +43,7 @@ self.addEventListener("message", async (ev: MessageEvent<RasterIn>) => {
   try {
     if (typeof OffscreenCanvas === "undefined") throw new Error("OffscreenCanvas wird nicht unterstützt");
     const loading = pdfjs.getDocument({
-      data: msg.data, CanvasFactory: OffscreenFactory, FilterFactory: NoFilterFactory,
+      data: msg.data, password: msg.password, CanvasFactory: OffscreenFactory, FilterFactory: NoFilterFactory,
       disableFontFace: true, useSystemFonts: false, // Schriften als Pfade zeichnen (FontFace braucht ein document)
     } as Parameters<typeof pdfjs.getDocument>[0]);
     const doc = await loading.promise;

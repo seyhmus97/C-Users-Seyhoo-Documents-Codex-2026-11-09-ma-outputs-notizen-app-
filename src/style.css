@@ -2345,3 +2345,16 @@ select {
 /* Kopfleiste auf schmalen Bildschirmen (iPad hochkant): Titel ausblenden, Zoom nur als %-Feld (Fingerzoom bleibt) */
 @media (max-width: 1100px) { .notiz-workspace .notiz-toolbar :is(.notiz-toolbar__title, .notiz-toolbar__saved) { display: none; } }
 @media (max-width: 900px) { .xnts-zoom > button:not(.xnts-zoom__value) { display: none; } .xnts-zoom__value { min-width: 46px !important; } }
+
+/* Dateien/Links aus dem Browser hineinziehen */
+.xnts-drop-hint { position: fixed; inset: 12px; z-index: 60; display: grid; place-items: center; border: 3px dashed var(--xnts-violet); border-radius: 18px; background: rgb(87 56 223 / 10%); pointer-events: none; }
+.xnts-drop-hint span { display: grid; gap: 4px; padding: 14px 22px; border-radius: 14px; background: var(--xnts-violet); color: #fff; font-size: 18px; font-weight: 700; text-align: center; box-shadow: 0 10px 30px rgb(0 0 0 / 25%); }
+.xnts-drop-hint small { font-size: 13px; font-weight: 500; opacity: .9; }
+/* Passwort-Fenster für geschützte PDFs */
+.xnts-pw { display: grid; gap: 12px; }
+.xnts-pw p { margin: 0; font-size: 14px; line-height: 1.45; opacity: .85; }
+.xnts-pw p.is-wrong { color: #dc2626; opacity: 1; font-weight: 600; }
+.xnts-pw input { width: 100%; padding: 10px 12px; border: 1px solid rgb(148 163 184 / 60%); border-radius: 10px; font-size: 16px; background: #fff; color: #111827; }
+.xnts-pw__actions { display: flex; justify-content: flex-end; gap: 8px; }
+.xnts-pw__actions button { padding: 8px 16px; border-radius: 10px; border: 1px solid rgb(148 163 184 / 60%); font-weight: 600; background: transparent; color: inherit; }
+.xnts-pw__actions .is-primary { background: var(--xnts-violet); border-color: var(--xnts-violet); color: #fff; }

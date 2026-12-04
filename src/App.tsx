@@ -204,7 +204,7 @@ export default function App() {
     setTimeout(() => notes.forEach(async (i) => {
       const d = await kvGet<{ blocks?: { docId?: string; pageNum?: number }[]; images?: { assetId?: string }[]; audio?: { id?: string }[] }>("note:" + i);
       new Set(d?.images?.map((im) => im.assetId).filter(Boolean)).forEach((x) => kvDel("img:" + x)); // eingefügte Bilder
-      new Set(d?.blocks?.map((b) => b.docId).filter(Boolean)).forEach((x) => kvDel("pdf:" + x));
+      new Set(d?.blocks?.map((b) => b.docId).filter(Boolean)).forEach((x) => { kvDel("pdf:" + x); kvDel("pdfpw:" + x); }); // PDF und ggf. ihr gemerktes Passwort
       d?.audio?.forEach((a) => { if (a.id) kvDel("audio:" + a.id); }); // Audioaufnahmen der Notiz
       d?.blocks?.forEach((b) => { if (b.docId && b.pageNum) kvDel(rasterKey(b.docId, b.pageNum)); }); // Rasterbilder der Seiten
       kvDel("note:" + i);

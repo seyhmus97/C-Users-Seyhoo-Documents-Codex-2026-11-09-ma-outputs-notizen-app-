@@ -58,6 +58,13 @@ XNTS steht für Xnotes. Die offizielle Web- und Installationsversion ist derzeit
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.27 (Dezember 2026, Übernehmen aus dem Browser, PDF-Passwort) – lokal, noch nicht veröffentlicht
+
+- **Hineinziehen:** PDF, Word (.docx), PowerPoint (.pptx), Text/Markdown und Bilder lassen sich aus dem Browser, dem Explorer oder (iPad) per Split View direkt auf die Notiz ziehen. Beim Ziehen erscheint „Hier ablegen“. Bilder landen an der Ablagestelle, Dokumente öffnen die gewohnte Seitenauswahl. Links (z. B. zu einer PDF) werden geladen, wenn die Website das erlaubt (CORS); sonst kommt der Hinweis, die Datei zuerst herunterzuladen.
+- **Einfügen (Strg/Cmd+V):** Bilder oder Dateien aus der System-Zwischenablage (z. B. „Bild kopieren“ im Browser) werden eingefügt. „Kopieren“ in XNTS schreibt einen Platzhalter in die System-Zwischenablage, damit danach wieder die eigene Auswahl eingefügt wird. In Textfeldern bleibt Einfügen normal.
+- Windows-App (Tauri): `dragDropEnabled: false`, damit das Ablegen im Fenster ankommt (auf echter Hardware zu prüfen).
+- **Passwortgeschützte PDFs:** Beim Import fragt ein Fenster einmal nach dem Passwort (bei falschem Passwort erneut). XNTS speichert es auf diesem Gerät neben der PDF (`pdfpw:<docId>` in IndexedDB, auch im Backup) und öffnet die PDF danach ohne Nachfrage; beim Löschen der Notiz wird es mit entfernt. Die gespeicherte Originaldatei bleibt technisch verschlüsselt (pdf.js kann nicht entschlüsselt speichern); Exporte und Drucke aus XNTS haben kein Passwort.
+
 ### Version 1.0.26 (Dezember 2026, Seite hier teilen)
 
 - **Seite hier teilen:** Seitenoptionen (⋯ an einer PDF-Seite) › „✂ Seite hier teilen“. Eine Schnittlinie erscheint – vorgeschlagen am breitesten weißen Streifen nahe der Seitenmitte (z. B. zwischen zwei Folien eines Handouts). Linie ziehen, auf die Stelle tippen oder mit ↑/↓ verschieben; „Hier teilen“ (Enter) bestätigt, „Abbrechen“ (Esc) bricht ab.

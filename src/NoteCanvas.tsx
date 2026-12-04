@@ -385,7 +385,7 @@ export const rasterKey = (docId: string, pageNum: number) => `pgimg:${docId}:${p
 
 /** Rendert alle Seiten im Worker zu JPEGs und übergibt sie nacheinander an onPage. true = vollständig fertig.
  *  Fehler oder fehlende Unterstützung → false; die Seiten fallen dann einfach auf den Canvas-Pfad zurück. */
-const rasterizeInWorker = (buf: ArrayBuffer, onPage: (pageNum: number, numPages: number, blob: Blob) => Promise<void>, pages?: number[]): Promise<boolean> =>
+const rasterizeInWorker = (buf: ArrayBuffer, onPage: (pageNum: number, numPages: number, blob: Blob) => Promise<void>, pages?: number[], password?: string): Promise<boolean> =>
   new Promise<boolean>((resolve) => {
     let w: Worker;
     try { w = new Worker(new URL("./pdfRaster.worker.ts", import.meta.url), { type: "module" }); }
@@ -404,7 +404,7 @@ const rasterizeInWorker = (buf: ArrayBuffer, onPage: (pageNum: number, numPages:
       else if (m.type === "done") finish();
     };
     w.onerror = () => { ok = false; finish(); };
-    const msg: RasterIn = { type: "start", data: buf, width: PAGE_W * RASTER_SCALE, quality: 0.86, pages };
+    const msg: RasterIn = { type: "start", data: buf, width: PAGE_W * RASTER_SCALE, quality: 0.86, pages, password };
     w.postMessage(msg, [buf]);
   });
 
@@ -1147,7 +1147,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               const stored = await kvGet<ArrayBuffer | Blob>("pdf:" + id);
               const bytes = stored instanceof Blob ? await stored.arrayBuffer() : stored?.slice(0);
               if (!bytes) throw new Error("PDF fehlt");
-              docs.current.set(id, await (await loadPdfJs()).getDocument({ data: bytes }).promise);
+              const pw = await kvGet<string>("pdfpw:" + id).catch(() => undefined); // passwortgeschützte PDF: beim Import einmal eingegeben
+              const opened = await openPdf(bytes, "PDF dieser Notiz", typeof pw === "string" ? pw : undefined);
+              if (opened.password && opened.password !== pw) void kvSet("pdfpw:" + id, opened.password).catch(() => {});
+              docs.current.set(id, opened.doc);
             } catch { unreadable++; }
           }
           if (unreadable) loadNote = unreadable === 1 ? "1 PDF konnte nicht gelesen werden – Notiz ohne diese PDF geladen" : `${unreadable} PDFs konnten nicht gelesen werden – Notiz ohne sie geladen`;
@@ -2908,9 +2911,25 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const pages = Array.from({ length: incoming.numPages - best }, (_, k) => best + k);
     return { pages, note: `Seiten 1–${best} stimmen mit einem bereits importierten Dokument überein. Vorausgewählt sind nur die neuen Seiten ${best + 1}–${incoming.numPages}.` };
   };
+  /* ───── Passwortgeschützte PDFs: einmal beim Import eingeben, danach merkt sich XNTS das Passwort auf diesem Gerät ───── */
+  const [pwAsk, setPwAsk] = useState<{ name: string; wrong: boolean; resolve: (pw: string | null) => void } | null>(null);
+  const askPassword = (name: string, wrong: boolean) => new Promise<string | null>((resolve) => setPwAsk({ name, wrong, resolve }));
+  /** Öffnet eine PDF mit pdf.js. Fehlt das Passwort oder stimmt es nicht, fragt ein Fenster danach (Abbrechen → Fehler „PasswordCancel“). */
+  const openPdf = async (data: ArrayBuffer, name: string, password?: string): Promise<{ doc: PDFDocumentProxy; password?: string }> => {
+    const task = (await loadPdfJs()).getDocument({ data, password });
+    let used = password, cancelled = false;
+    task.onPassword = (update: (pw: string) => void, reason: number) => { // reason 2 = falsches Passwort
+      void askPassword(name, reason === 2 || (reason === 1 && !!password && used === password)).then((pw) => {
+        if (pw === null) { cancelled = true; void task.destroy(); return; }
+        used = pw; update(pw);
+      });
+    };
+    try { return { doc: await task.promise, password: used }; }
+    catch (err) { if (cancelled) { const e = new Error("Passwort-Eingabe abgebrochen"); e.name = "PasswordCancel"; throw e; } throw err; }
+  };
   const pdfErrorText = (err: unknown) => {
     const name = err instanceof Error ? err.name : "";
-    return name === "PasswordException" ? "Diese PDF ist passwortgeschützt und kann nicht importiert werden."
+    return name === "PasswordException" ? "Das Passwort für diese PDF stimmt nicht – sie wurde nicht importiert."
       : isQuotaError(err) ? "Der Gerätespeicher ist voll – die Datei konnte nicht importiert werden."
       : err instanceof Error && err.message && !/Invalid PDF|leer/.test(err.message) && /[äöüß]|Datei|Office|Browser|Folie|Präsentation/i.test(err.message) ? err.message
       : "Diese Datei ist keine lesbare PDF und wurde nicht importiert.";
@@ -2920,14 +2939,18 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const kind = classifyFile(file);
     if (kind === "image") { setPendingImages([file]); return; }
     if (kind === "unsupported") { alert(/\.(doc|ppt|xls|xlsx)$/i.test(file.name) ? "Ältere Office-Formate (.doc, .ppt) und Excel werden nicht unterstützt. Bitte als .docx, .pptx oder PDF speichern." : "Dieses Dateiformat wird nicht unterstützt. Möglich sind PDF, Word (.docx), PowerPoint (.pptx), Text (.txt, .md) und Bilder."); return; }
-    let pdfBlob: Blob = file, name = file.name;
+    let pdfBlob: Blob = file, name = file.name, password: string | undefined;
     setSaved(kind === "pdf" ? "PDF wird geprüft …" : "Datei wird in Seiten umgewandelt …");
     let doc: PDFDocumentProxy;
     try {
       if (kind !== "pdf") { pdfBlob = await convertToPdf(file, (m) => setSaved(m)); name = file.name.replace(/\.[^.]+$/, "") + " (umgewandelt).pdf"; }
-      doc = await (await loadPdfJs()).getDocument({ data: await pdfBlob.arrayBuffer() }).promise; // zuerst prüfen: kaputte Dateien landen nicht in der Datenbank
+      const opened = await openPdf(await pdfBlob.arrayBuffer(), file.name); // zuerst prüfen: kaputte Dateien landen nicht in der Datenbank
+      doc = opened.doc; password = opened.password;
       if (!doc.numPages) throw new Error("leer");
-    } catch (err) { setSaved("Nicht importiert"); alert(pdfErrorText(err)); return; }
+    } catch (err) {
+      if (err instanceof Error && err.name === "PasswordCancel") { setSaved(""); return; } // Passwort-Fenster abgebrochen
+      setSaved("Nicht importiert"); alert(pdfErrorText(err)); return;
+    }
     setSaved("");
     let labels: string[] | null = null;
     try { labels = await doc.getPageLabels(); } catch { /* keine Beschriftungen */ }
@@ -2944,14 +2967,17 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       pageCount: doc.numPages, pageLabel: (i) => `Seite ${labels?.[i]?.trim() || i + 1}`, renderThumb, insertOptions: insertOptionsFor(),
       suggestion: detectKnownPages(doc), confirmLabel: (n) => `${n} ${n === 1 ? "Seite" : "Seiten"} importieren`,
       onCancel: () => { close(); void doc.loadingTask.destroy(); setSaved(""); },
-      onConfirm: (r) => { close(); void commitPdfImport(doc, pdfBlob, r.pages, r.insertAt, name); },
+      onConfirm: (r) => { close(); void commitPdfImport(doc, pdfBlob, r.pages, r.insertAt, name, password); },
     });
   };
   /** Schritt 2: gewählte Seiten als Blöcke einfügen, Original sichern, Vorschaubilder nur für diese Seiten erzeugen. */
-  const commitPdfImport = async (doc: PDFDocumentProxy, blob: Blob, pages: number[], insertAt: string, name: string) => {
+  const commitPdfImport = async (doc: PDFDocumentProxy, blob: Blob, pages: number[], insertAt: string, name: string, password?: string) => {
     const docId = uid();
-    try { await kvSet("pdf:" + docId, new Blob([blob], { type: "application/pdf" })); } // Original als Blob offline sichern
-    catch (err) { try { await kvDel("pdf:" + docId); } catch { /* war nie gespeichert */ } setSaved("Nicht importiert"); alert(pdfErrorText(err)); void doc.loadingTask.destroy(); return; }
+    try {
+      await kvSet("pdf:" + docId, new Blob([blob], { type: "application/pdf" })); // Original als Blob offline sichern
+      if (password) await kvSet("pdfpw:" + docId, password); // nur auf diesem Gerät: die PDF öffnet danach ohne erneute Eingabe
+    }
+    catch (err) { try { await kvDel("pdf:" + docId); await kvDel("pdfpw:" + docId); } catch { /* war nie gespeichert */ } setSaved("Nicht importiert"); alert(pdfErrorText(err)); void doc.loadingTask.destroy(); return; }
     docs.current.set(docId, doc);
     const nb: Block[] = [];
     for (const i of pages) {
@@ -2971,7 +2997,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       await kvSet(key, img);
       window.dispatchEvent(new CustomEvent("pdfraster", { detail: key }));
       setSaved(`PDF wird aufbereitet … ${++done}/${pages.length}`);
-    }, pages.map((i) => i + 1));
+    }, pages.map((i) => i + 1), password);
     setSaved(ok ? "PDF aufbereitet" : "PDF importiert (Vorschaubilder unvollständig, Seiten werden live gezeichnet)");
   };
   // Bilder: als Objekt auf der aktuellen Seite (Mitte des Bildschirms bzw. Ablageort) oder als eigene Seite
@@ -3484,6 +3510,79 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const bb = selBox(); if (bb) growTail(bb.y1);
     pushHist(b0); bump(); schedule();
   };
+  /* ───── Von außen übernehmen: Dateien/Links hineinziehen oder aus der Zwischenablage einfügen (Browser → App) ───── */
+  /** Bilder kommen als Objekt an die Stelle (at), Dokumente (PDF, Word, PowerPoint, Text) in die gewohnte Seitenauswahl. */
+  const importExternal = (files: File[], at?: { x: number; y: number }) => {
+    if (!canEdit || !files.length) return;
+    const imgs = files.filter((f) => classifyFile(f) === "image"), docsIn = files.filter((f) => classifyFile(f) !== "image");
+    if (imgs.length) void insertImages(imgs, false, at);
+    if (docsIn.length) {
+      void importDocument(docsIn[0]);
+      if (docsIn.length > 1) flash(`Dokumente bitte einzeln übernehmen – zuerst „${docsIn[0].name}“`);
+    }
+  };
+  const EXT_OF_TYPE: Record<string, string> = { "application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/heic": "heic", "text/plain": "txt", "text/markdown": "md",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx", "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx" };
+  /** Link aus dem Browser (z. B. PDF-Link oder Bild aus einer Webseite) laden. Viele Websites verbieten das (CORS) – dann ein klarer Hinweis. */
+  const importFromUrl = async (url: string, at?: { x: number; y: number }) => {
+    if (!canEdit) return;
+    let blob: Blob, type = "";
+    setSaved("Datei wird aus dem Browser geladen …");
+    try {
+      const res = await fetch(url, { mode: "cors", credentials: "omit" });
+      if (!res.ok) throw new Error(String(res.status));
+      blob = await res.blob(); type = (blob.type || res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    } catch {
+      setSaved("");
+      flash("Diese Website erlaubt das direkte Übernehmen nicht – die Datei zuerst herunterladen und dann hier hineinziehen");
+      return;
+    }
+    setSaved("");
+    let name = "Aus dem Browser";
+    try { if (!url.startsWith("data:")) name = decodeURIComponent(new URL(url).pathname.split("/").pop() || name); } catch { /* Name bleibt */ }
+    if (!/\.[a-z0-9]{2,5}$/i.test(name) && EXT_OF_TYPE[type]) name += "." + EXT_OF_TYPE[type];
+    const file = new File([blob], name, { type });
+    if (classifyFile(file) === "unsupported") { flash("Der Link führt nicht zu einer PDF-, Word-, PowerPoint-, Text- oder Bilddatei"); return; }
+    importExternal([file], at);
+  };
+  /** Erster brauchbarer Link aus einem Ziehen/Einfügen (text/uri-list, sonst Text, der wie eine Adresse aussieht). */
+  const linkFrom = (dt: DataTransfer) => {
+    const list = dt.getData("text/uri-list").split(/\r?\n/).map((s) => s.trim()).find((s) => s && !s.startsWith("#"));
+    const text = list || dt.getData("text/plain").trim();
+    return /^(https?:|data:image\/|blob:)/i.test(text) && !/\s/.test(text) ? text : "";
+  };
+  const [dropHint, setDropHint] = useState(false);
+  const dropDepth = useRef(0);
+  const isExternalDrag = (e: React.DragEvent) => canEdit && [...e.dataTransfer.types].some((t) => t === "Files" || t === "text/uri-list");
+  const onDragEnterExt = (e: React.DragEvent) => { if (!isExternalDrag(e)) return; e.preventDefault(); dropDepth.current++; setDropHint(true); };
+  const onDragOverExt = (e: React.DragEvent) => { if (!isExternalDrag(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; };
+  const onDragLeaveExt = (e: React.DragEvent) => { if (!isExternalDrag(e)) return; dropDepth.current = Math.max(0, dropDepth.current - 1); if (!dropDepth.current) setDropHint(false); };
+  const onDropExt = (e: React.DragEvent) => {
+    dropDepth.current = 0; setDropHint(false);
+    if (!isExternalDrag(e)) return;
+    e.preventDefault();
+    const at = toDoc(e.clientX, e.clientY), files = [...e.dataTransfer.files];
+    if (files.length) { importExternal(files, at); return; }
+    const url = linkFrom(e.dataTransfer);
+    if (url) void importFromUrl(url, at);
+  };
+  // Ctrl/Cmd+V: Bilder oder Dateien aus der Zwischenablage (z. B. „Bild kopieren“ im Browser) haben Vorrang, sonst die eigene Auswahl.
+  // „Kopieren“ in XNTS legt einen Text in die System-Zwischenablage – so gewinnt danach wieder die eigene Auswahl.
+  const pasteHandled = useRef(false);
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const el = (e.target as HTMLElement)?.closest?.("textarea, input, select, [contenteditable='true']");
+      if (el && !(el instanceof HTMLTextAreaElement && el.readOnly)) return; // in Textfeldern normal einfügen
+      if (readOnlyRef.current || !e.clipboardData) return;
+      const files = [...e.clipboardData.files].filter((f) => classifyFile(f) !== "unsupported");
+      const url = files.length ? "" : linkFrom(e.clipboardData);
+      if (!files.length && !(url && /\.(pdf|docx|pptx|png|jpe?g|webp|gif)(\?|#|$)/i.test(url))) return; // nichts von außen → eigene Auswahl
+      e.preventDefault(); pasteHandled.current = true;
+      if (files.length) importExternal(files); else void importFromUrl(url);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  });
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       const el = (e.target as HTMLElement)?.closest?.("textarea, input, select");
@@ -3491,8 +3590,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       if (readOnlyRef.current) return;
       const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
       if ((e.key === "Delete" || e.key === "Backspace") && sel.current.size) { e.preventDefault(); deleteSel(); }
-      else if (mod && key === "c" && sel.current.size) { e.preventDefault(); copySel(); }
-      else if (mod && key === "v") { e.preventDefault(); pasteClip(); }
+      else if (mod && key === "c" && sel.current.size) { e.preventDefault(); copySel(); try { void navigator.clipboard?.writeText("XNTS-Auswahl").catch(() => {}); } catch { /* ohne Zugriff */ } }
+      else if (mod && key === "v") { // kein preventDefault: das „paste“-Ereignis soll zuerst prüfen, ob von außen etwas kommt
+        pasteHandled.current = false;
+        window.setTimeout(() => { if (!pasteHandled.current) pasteClip(); }, 0);
+      }
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
@@ -4071,6 +4173,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           <button type="button" onClick={togglePdfDeleteMode}>Beenden</button>
         </div>}
         <div ref={scRef} className="xnts-canvas-scroll flex-1 min-w-0 overflow-auto relative" style={{ touchAction: IS_IOS ? "pan-x pan-y" : "none", WebkitOverflowScrolling: "touch", cursor: tool === "laser" ? "none" : readOnly ? "grab" : tool === "lasso" ? "crosshair" : tool === "eraser" ? "none" : tool === "text" ? "text" : tool === "sticky" ? "copy" : tool === "space" ? "row-resize" : "default" }}
+          onDragEnter={onDragEnterExt} onDragOver={onDragOverExt} onDragLeave={onDragLeaveExt} onDrop={onDropExt}
           onPointerDownCapture={() => { if (selImg) setSelImg(null); }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
           onPointerLeave={(e) => { if (e.pointerType !== "touch" && !gestureOn.current && hover.current) { hover.current = null; schedule(); } }}
           onLostPointerCapture={(e) => { if (e.pointerType !== "touch" && gestureOn.current && e.pointerId === penPointer.current) finishDangling(e); }}
@@ -4107,6 +4210,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             <canvas ref={cvRef} className="absolute top-0 left-0 z-10 block" />
           </div>
           <div className="xnts-canvas-notice" role="status" aria-live="polite">{notice && <span>{notice}</span>}</div>
+          {dropHint && <div className="xnts-drop-hint" aria-hidden="true"><span>Hier ablegen<small>PDF, Word, PowerPoint, Text oder Bild – Bilder landen an dieser Stelle</small></span></div>}
           <div ref={zoomLayerRef} className="relative mx-auto" style={{ width: PAGE_W * zoom, height: (total + 400) * zoom }}>
             <div className="absolute top-0 left-0" style={{ width: PAGE_W, transform: `scale(${zoom})`, transformOrigin: "0 0" }}>
               {blocks.map((b) => (
@@ -4360,6 +4464,19 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </div>
       )}
       {pageDialog && <PageSelectDialog {...pageDialog} />}
+      {pwAsk && (() => { const answer = (pw: string | null) => { const r = pwAsk.resolve; setPwAsk(null); r(pw); }; return (
+        <div className="xnts-modal" onPointerDown={(e) => { if (e.target === e.currentTarget) answer(null); }}>
+          <form className="xnts-modal__card" role="dialog" aria-modal="true" aria-label="PDF-Passwort"
+            onSubmit={(e) => { e.preventDefault(); const v = (e.currentTarget.elements.namedItem("pdfpw") as HTMLInputElement).value; if (v) answer(v); }}
+            onKeyDown={(e) => { if (e.key === "Escape") answer(null); }}>
+            <div className="xnts-modal__head"><div><small>Passwortgeschützte PDF</small><strong>{pwAsk.name}</strong></div><button type="button" onClick={() => answer(null)} aria-label="Abbrechen">✕</button></div>
+            <div className="xnts-modal__body xnts-pw">
+              <p className={pwAsk.wrong ? "is-wrong" : ""}>{pwAsk.wrong ? "Das Passwort stimmt nicht – bitte noch einmal eingeben." : "Einmal eingeben: XNTS merkt sich das Passwort auf diesem Gerät und öffnet die PDF danach ohne Nachfrage. Exporte und Drucke aus XNTS haben kein Passwort."}</p>
+              <input name="pdfpw" type="password" autoFocus autoComplete="off" aria-label="Passwort der PDF" placeholder="Passwort" />
+              <div className="xnts-pw__actions"><button type="button" onClick={() => answer(null)}>Abbrechen</button><button type="submit" className="is-primary">Öffnen</button></div>
+            </div>
+          </form>
+        </div>); })()}
       {pendingImages && <ImagePlaceDialog count={pendingImages.length} onCancel={() => setPendingImages(null)} onChoose={(asPage) => { const f = pendingImages; setPendingImages(null); void insertImages(f, asPage); }} />}
     </div>
   );
