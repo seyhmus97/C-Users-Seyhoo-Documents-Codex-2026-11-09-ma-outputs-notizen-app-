@@ -1,4 +1,4 @@
-export type TutorialArtKey = "welcome" | "library" | "writing" | "lines" | "circuits" | "groups" | "focus" | "gestures" | "backup";
+export type TutorialArtKey = "welcome" | "library" | "writing" | "lines" | "circuits" | "focus" | "gestures" | "backup";
 
 const LABELS: Record<TutorialArtKey, string> = {
   welcome: "Kunstinspirierte Notizfläche mit gelbem Papier und violetten Formen",
@@ -6,7 +6,6 @@ const LABELS: Record<TutorialArtKey, string> = {
   writing: "Stift und handgezeichnete farbige Linien auf Papier",
   lines: "Eine Linie mit verschiebbarem Winkelgriff",
   circuits: "Geometrische Schaltung mit verbundenen Leitungen",
-  groups: "Gemeinsame Lerngruppe mit Notiz, Chat und Mitgliedern",
   focus: "Notizfläche im Fokusmodus mit kleiner Werkzeugleiste",
   gestures: "Stift und Fingerbewegungen auf einem Tablet",
   backup: "Notiz wird sicher in einem lokalen Backup aufbewahrt",
@@ -60,16 +59,6 @@ export default function TutorialArt({ kind, compact = false }: { kind: TutorialA
           <path d="M277 92h39m70 0h43" stroke="#191620" strokeWidth="2" strokeDasharray="4 5" />
           <path d="M217 190h152" stroke="#191620" strokeWidth="2" opacity=".35" />
           <path d="M227 182l-9 8 9 8m132-16 9 8-9 8" fill="none" stroke="#7653ed" strokeWidth="3" />
-        </>}
-        {kind === "groups" && <>
-          <rect x="161" y="39" width="276" height="177" rx="5" fill="#fffdf4" stroke="#191620" strokeWidth="3" />
-          <rect x="161" y="39" width="276" height="32" fill="#f3df35" />
-          <path d="M185 100h155m-155 27h130m-130 27h97" stroke="#6843ef" strokeWidth="5" strokeLinecap="round" />
-          <rect x="366" y="84" width="51" height="116" rx="5" fill="#191620" />
-          <path d="M376 101h30m-30 13h23m-23 47h30" stroke="#fffdf4" strokeWidth="4" strokeLinecap="round" />
-          <circle cx="484" cy="95" r="25" fill="#7653ed" /><circle cx="535" cy="125" r="22" fill="#f3df35" stroke="#191620" strokeWidth="3" />
-          <circle cx="480" cy="94" r="8" fill="#fffdf4" /><path d="M465 112q15-19 30 0" fill="#fffdf4" />
-          <circle cx="535" cy="119" r="7" fill="#191620" /><path d="M522 136q13-17 26 0" fill="#191620" />
         </>}
         {kind === "focus" && <>
           <rect x="139" y="30" width="362" height="200" rx="8" fill="#191620" />

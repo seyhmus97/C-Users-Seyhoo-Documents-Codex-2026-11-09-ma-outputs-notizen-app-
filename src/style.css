@@ -475,10 +475,7 @@ select {
 .notiz-library-add:hover { background: #f7edb0; }
 .notiz-library-add--primary { border-color: var(--xnts-ink); background: var(--xnts-ink); color: #fffdf4; }
 .notiz-library-add--primary:hover { background: var(--xnts-violet); }
-.notiz-library-groups { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 38px; padding: 0 10px; border: 1px solid rgb(25 22 32 / 55%); border-radius: 4px; background: rgb(255 253 244 / 52%); color: var(--xnts-ink); text-align: left; font-size: 12px; font-weight: 650; }
-.notiz-library-groups span { flex: 1; }
-.notiz-library-groups small { padding: 2px 5px; border-radius: 3px; background: var(--xnts-violet); color: white; font-size: 9px; font-weight: 700; }
-.notiz-library-groups b { font-size: 17px; }
+
 .notiz-library-more-wrap { position: relative; display: flex; justify-content: flex-end; }
 .notiz-library-more { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 2px 9px; border: 1px solid transparent; border-radius: 4px; color: var(--xnts-ochre-text); font-size: 12px; font-weight: 600; }
 .notiz-library-more:hover, .notiz-library-more[aria-expanded="true"] { border-color: rgb(25 22 32 / 30%); background: rgb(255 253 244 / 50%); }
@@ -667,59 +664,6 @@ select {
   border-radius: 3px !important;
   background-color: #f7f1c8 !important;
   color: var(--xnts-ink) !important;
-}
-
-.notiz-study {
-  background-color: var(--xnts-paper) !important;
-}
-
-.notiz-study > header {
-  border-bottom: 2px solid var(--xnts-ink) !important;
-  background-color: var(--xnts-ochre) !important;
-  color: var(--xnts-ink) !important;
-}
-
-.notiz-study > div > aside {
-  background-color: var(--xnts-ochre-light) !important;
-  border-right: 2px solid var(--xnts-ink) !important;
-}
-
-.notiz-study [class~="bg-indigo-600"] {
-  background-color: var(--xnts-violet) !important;
-}
-
-.notiz-study [class~="hover:bg-indigo-700"]:hover {
-  background-color: #4326bd !important;
-}
-
-.notiz-study [class~="text-indigo-600"],
-.notiz-study [class~="text-indigo-700"],
-.notiz-study [class~="text-indigo-800"] {
-  color: var(--xnts-violet-text) !important;
-}
-
-.notiz-study > header .text-slate-500,
-.notiz-study > div > aside .text-slate-500 {
-  color: var(--xnts-ochre-text) !important;
-}
-
-.notiz-study [class~="bg-indigo-50"],
-.notiz-study [class~="bg-indigo-50/70"] {
-  background-color: #fbf2a7 !important;
-}
-
-.notiz-study [class~="border-indigo-100"],
-.notiz-study [class~="border-indigo-200"] {
-  border-color: rgb(87 56 223 / 34%) !important;
-}
-
-.notiz-study main > div > div > button {
-  border-radius: 4px !important;
-  box-shadow: 5px 5px 0 rgb(25 22 32 / 11%);
-}
-
-.notiz-study input[type="checkbox"] {
-  accent-color: var(--xnts-violet);
 }
 
 .notiz-workspace[data-theme="dark"] {
@@ -1074,7 +1018,6 @@ select {
   cursor: col-resize !important;
 }
 
-
 @media (max-width: 1279px) {
   .notiz-library-resizer { display: none; }
 }
@@ -1344,108 +1287,6 @@ select {
 }
 
 /* ───────── Gruppenchat (Lernraum, Prototyp) ───────── */
-.xnts-chat {
-  display: flex;
-  flex-direction: column;
-  width: 320px;
-  min-height: 0;
-  border-left: 2px solid var(--xnts-ink);
-  background: var(--xnts-paper);
-}
-
-.xnts-chat__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  border-bottom: 1px solid rgb(25 22 32 / 18%);
-  background: var(--xnts-ochre-light, #f7ecb0);
-}
-
-.xnts-chat__list {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.xnts-chat__msg {
-  max-width: 85%;
-  padding: 7px 10px;
-  border: 1px solid rgb(25 22 32 / 18%);
-  border-radius: 10px 10px 10px 3px;
-  background: #fff;
-  font-size: 13px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.xnts-chat__msg--self {
-  align-self: flex-end;
-  border-color: var(--xnts-violet);
-  border-radius: 10px 10px 3px 10px;
-  background: var(--xnts-violet);
-  color: #fff;
-}
-
-.xnts-chat__meta {
-  display: block;
-  margin-bottom: 2px;
-  font-size: 10px;
-  font-weight: 700;
-  opacity: .7;
-}
-
-.xnts-chat__form {
-  display: flex;
-  gap: 6px;
-  padding: 10px;
-  border-top: 1px solid rgb(25 22 32 / 18%);
-}
-
-.xnts-chat__form textarea {
-  flex: 1 1 auto;
-  min-height: 40px;
-  max-height: 120px;
-  padding: 8px 10px;
-  border: 1px solid rgb(25 22 32 / 40%);
-  border-radius: 8px;
-  background: #fff;
-  color: var(--xnts-ink);
-  font-size: 13px;
-  resize: none;
-}
-
-.xnts-chat__form button {
-  flex: 0 0 auto;
-  padding: 0 14px;
-  border-radius: 8px;
-  background: var(--xnts-violet);
-  color: #fff;
-  font-weight: 700;
-}
-
-.xnts-chat__form button:disabled { opacity: .45; }
-
-.notiz-app[data-theme="dark"] .xnts-chat { background: #171e2b; border-color: #f3df35; }
-.notiz-app[data-theme="dark"] .xnts-chat__head { background: #1e293b; }
-.notiz-app[data-theme="dark"] .xnts-chat__msg:not(.xnts-chat__msg--self) { background: #111827; color: #e2e8f0; border-color: #334155; }
-.notiz-app[data-theme="dark"] .xnts-chat__form textarea { background: #111827; color: #e2e8f0; border-color: #475569; }
-
-@media (max-width: 1023px) {
-  .xnts-chat {
-    position: absolute;
-    inset: 0 0 0 auto;
-    z-index: 30;
-    width: min(92vw, 360px);
-    box-shadow: -10px 0 30px rgb(15 23 42 / 25%);
-  }
-}
 
 @media (min-width: 1280px) {
   .notiz-library { z-index: 5; }
@@ -1573,83 +1414,6 @@ select {
 .notiz-workspace[data-theme="dark"] .xnts-focusbar > .xnts-focusbar__exit { background: #f3df35; color: #191620; }
 
 /* Gruppenraum: eine einzige schmale Leiste */
-.xnts-roombar {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 6px;
-  min-height: 42px;
-  padding: 4px 8px;
-  overflow-x: auto;
-  border-bottom: 2px solid var(--xnts-ink);
-  background: var(--xnts-ochre);
-  color: var(--xnts-ink);
-  scrollbar-width: none;
-  white-space: nowrap;
-}
-
-.xnts-roombar::-webkit-scrollbar { display: none; }
-.xnts-roombar > * { flex: 0 0 auto; }
-.xnts-roombar__spacer { flex: 1 1 8px; }
-
-.xnts-roombar__btn {
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid rgb(25 22 32 / 35%);
-  border-radius: 8px;
-  background: rgb(255 253 244 / 85%);
-  color: var(--xnts-ink);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.xnts-roombar__btn:hover { background: var(--xnts-paper); }
-.xnts-roombar__btn[aria-pressed="true"] { border-color: var(--xnts-violet); background: var(--xnts-violet); color: #fff; }
-.xnts-roombar__btn:disabled { opacity: .45; cursor: not-allowed; }
-.xnts-roombar__btn--go { border-color: #047857; background: #059669; color: #fff; }
-.xnts-roombar__btn--go:hover { background: #047857; }
-
-.xnts-roombar__title {
-  display: flex;
-  flex: 0 1 auto;
-  flex-direction: column;
-  min-width: 60px;
-  max-width: 22rem;
-  line-height: 1.15;
-}
-
-.xnts-roombar__title strong { overflow: hidden; font-size: 13px; text-overflow: ellipsis; }
-.xnts-roombar__title span { overflow: hidden; font-size: 10px; opacity: .75; text-overflow: ellipsis; }
-
-.xnts-roombar__seg {
-  display: flex;
-  padding: 2px;
-  border: 1px solid rgb(25 22 32 / 35%);
-  border-radius: 9px;
-  background: rgb(255 253 244 / 60%);
-}
-
-.xnts-roombar__seg button { height: 26px; padding: 0 10px; border-radius: 7px; font-size: 12px; font-weight: 700; }
-.xnts-roombar__seg button[aria-pressed="true"] { background: var(--xnts-ink); color: #fff; }
-
-.xnts-roombar__live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; }
-.xnts-roombar__live i { width: 8px; height: 8px; border-radius: 50%; background: #059669; box-shadow: 0 0 0 3px rgb(5 150 105 / 25%); }
-
-.notiz-app[data-theme="dark"] .xnts-roombar { border-color: #f3df35; background: #171e2b; color: #e2e8f0; }
-.notiz-app[data-theme="dark"] .xnts-roombar__btn { border-color: #475569; background: #111827; color: #e2e8f0; }
-.notiz-app[data-theme="dark"] .xnts-roombar__btn[aria-pressed="true"] { border-color: var(--xnts-violet); background: var(--xnts-violet); }
-.notiz-app[data-theme="dark"] .xnts-roombar__btn--go { border-color: #047857; background: #059669; color: #fff; }
-.notiz-app[data-theme="dark"] .xnts-roombar__seg { border-color: #475569; background: #111827; }
-.notiz-app[data-theme="dark"] .xnts-roombar__seg button[aria-pressed="true"] { background: #f3df35; color: #191620; }
-
-.notiz-study .xnts-study-panel {
-  background-color: var(--xnts-ochre-light) !important;
-  border-right: 2px solid var(--xnts-ink) !important;
-}
-
-.notiz-study .xnts-study-panel .text-slate-500 { color: var(--xnts-ochre-text) !important; }
-.notiz-study[data-theme="dark"] .xnts-study-panel { background-color: #171e2b !important; border-color: #334155 !important; }
-.notiz-study[data-theme="dark"] .xnts-study-panel .text-slate-500 { color: #a7b3c5 !important; }
 
 /* Einzeilige Leiste: das Wichtigste zuerst (Werkzeuge → Farben/Stärke → Linienarten/Stiftwahl → Dokument) */
 .notiz-workspace .notiz-toolbar[data-collapsed="true"] .notiz-toolbar__ink > * { order: 1; }
@@ -2146,7 +1910,6 @@ select {
 /* iPad/Handy: Umbenennen-Feld mit 16 px, sonst zoomt Safari beim Antippen ins Feld */
 @media (pointer: coarse) { .xnts-rename { font-size: 16px; padding-top: 6px; padding-bottom: 6px; } }
 
-
 /* ───────── Vorlage „neue Werkzeuge“ (Dezember): Stiftablage, Feineinstellung, Kopfleiste, Laser, Tape, Notizzettel ───────── */
 /* Stiftablage: nur die Spitzen ragen über die Kante, der gewählte Stift schiebt sich heraus */
 .xnts-tray { display: flex; align-items: flex-end; gap: 1px; padding: 0 2px; }
@@ -2226,7 +1989,6 @@ select {
 .notiz-workspace[data-theme="dark"] .xnts-a4-break { background: #17151d; }
 .notiz-workspace[data-theme="dark"] .xnts-a4-break span { background: transparent; color: #a49c8c; }
 
-
 /* Seitenansicht: ☰-Menü und Seitenoptionen-Fenster */
 .notiz-page-sidebar__title { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .notiz-page-sidebar__menu { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: inherit; }
@@ -2256,7 +2018,6 @@ select {
 .xnts-modal__action small { font-size: 11px; opacity: .65; }
 .xnts-modal__action.is-danger, .xnts-modal__confirm { background: rgb(217 54 54 / 10%) !important; color: #c62828; }
 .xnts-modal__confirm button.is-danger { border: 0; background: #d93636; color: #fff; }
-
 
 /* ───────── Startbildschirm (wie GoodNotes): Ordner und Notizbücher als Kacheln ───────── */
 .xnts-home { display: flex; flex: 1; flex-direction: column; min-width: 0; height: 100%; background: #f6f2ea; color: #1f1a26; }
@@ -2315,25 +2076,7 @@ select {
 .xnts-home__empty { margin-top: 40px; text-align: center; opacity: .75; }
 .xnts-home__empty strong { display: block; font-size: 18px; }
 
-
 /* Lerngruppe: Mitschrieb-Ebene und Anruf-Vorschau */
-.xnts-underlay-text { padding: 2px; line-height: 1.375; white-space: pre-wrap; pointer-events: none; }
-.xnts-call { position: fixed; right: 16px; bottom: 16px; z-index: 90; display: grid; gap: 10px; width: min(340px, calc(100vw - 32px)); padding: 12px; border-radius: 18px; background: #14121b; color: #f4efe6; box-shadow: 0 16px 40px rgb(0 0 0 / 40%); }
-.xnts-call__head { display: flex; align-items: center; gap: 8px; font-size: 12px; }
-.xnts-call__head i { width: 8px; height: 8px; border-radius: 50%; background: #2fbf71; }
-.xnts-call__head strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.xnts-call__head span { font-variant-numeric: tabular-nums; opacity: .8; }
-.xnts-call__tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-.xnts-call__tile { position: relative; display: grid; place-items: center; height: 64px; border-radius: 10px; background: #221f2c; }
-.xnts-call__tiles.is-video .xnts-call__tile { height: 92px; background: linear-gradient(160deg, #3a3550, #24212f); }
-.xnts-call__tile.is-talking { outline: 2px solid #2fbf71; outline-offset: -2px; }
-.xnts-call__tile small { position: absolute; left: 6px; bottom: 5px; padding: 1px 6px; border-radius: 6px; background: rgb(0 0 0 / 45%); font-size: 10px; font-weight: 600; }
-.xnts-call__avatar { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: #6b4a14; color: #fff; font-size: 14px; font-weight: 700; }
-.xnts-call__ctrl { display: flex; justify-content: center; gap: 8px; }
-.xnts-call__ctrl button { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: #3a3550; font-size: 18px; }
-.xnts-call__ctrl button[aria-pressed="true"] { background: #4b37c8; }
-.xnts-call__ctrl button.is-end { width: 54px; border-radius: 21px; background: #d93636; color: #fff; transform: rotate(135deg); }
-.xnts-call__note { margin: 0; font-size: 11px; line-height: 1.4; opacity: .7; }
 
 /* Papier immer weiß (Standard): im dunklen Modus bleiben Notizblätter hell */
 .notiz-workspace[data-theme="dark"][data-paper="white"] [data-note-paper="blank"] { background-color: #fff !important; }

@@ -1,6 +1,6 @@
 # XNTS – Projektkontext
 
-XNTS steht für Xnotes. Die offizielle Web- und Installationsversion ist derzeit die Solo-Edition: persönliche Notizen, PDF-Bearbeitung und ein virtuelles Labor. Lerngruppen und Gruppenchat sind in dieser öffentlichen Ausgabe und auf der Website nicht freigeschaltet.
+XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche Notizen, PDF-Bearbeitung und ein virtuelles Labor. Lerngruppen und Gruppenchat gehören nicht zu diesem Projekt.
 
 ## Arbeitsweise bei Änderungen (verbindlich)
 
@@ -25,7 +25,7 @@ XNTS steht für Xnotes. Die offizielle Web- und Installationsversion ist derzeit
 - Wortmarke, PWA-Symbole und Installationssymbole verwenden dieselbe neue Gestaltung.
 - Die Produktseite zeigt eine künstlerische Produktkampagne und realistische Beispiele der Notizoberfläche. Sie beschreibt nur derzeit verfügbare Funktionen und enthält keine Gruppenchat-Werbung.
 
-## Funktionen der öffentlichen Solo-Edition
+## Funktionen
 
 - Bibliothek für Fächer, Semester, Ordner und Notizen mit Suche, klaren Direktaktionen, besserem Leerzustand und sichtbarem Verschiebeziel.
 - PDFs importieren, markieren und mit eigenen Papierflächen ergänzen. Blanko-, Linien-, Karoraster- und Punktraster-Vorlagen bleiben im Dokumentfluss.
@@ -60,6 +60,7 @@ XNTS steht für Xnotes. Die offizielle Web- und Installationsversion ist derzeit
 
 ### Version 1.0.27 (Dezember 2026, Übernehmen aus dem Browser, PDF-Passwort) – lokal, noch nicht veröffentlicht
 
+- **Lerngruppen entfernt:** Gruppennotiz, Mitschrieb-Ebene, Chat- und Anruf-Prototyp sowie die Umschaltung zwischen zwei Ausgaben (`features.ts`, `VITE_XNTS_EDITION`) sind aus dem Projekt genommen. Es gibt nur noch eine Ausgabe; die Skriptnamen `build:solo` usw. bleiben aus Kompatibilität (Workflows) bestehen.
 - **Hineinziehen:** PDF, Word (.docx), PowerPoint (.pptx), Text/Markdown und Bilder lassen sich aus dem Browser, dem Explorer oder (iPad) per Split View direkt auf die Notiz ziehen. Beim Ziehen erscheint „Hier ablegen“. Bilder landen an der Ablagestelle, Dokumente öffnen die gewohnte Seitenauswahl. Links (z. B. zu einer PDF) werden geladen, wenn die Website das erlaubt (CORS); sonst kommt der Hinweis, die Datei zuerst herunterzuladen.
 - **Einfügen (Strg/Cmd+V):** Bilder oder Dateien aus der System-Zwischenablage (z. B. „Bild kopieren“ im Browser) werden eingefügt. „Kopieren“ in XNTS schreibt einen Platzhalter in die System-Zwischenablage, damit danach wieder die eigene Auswahl eingefügt wird. In Textfeldern bleibt Einfügen normal.
 - Windows-App (Tauri): `dragDropEnabled: false`, damit das Ablegen im Fenster ankommt (auf echter Hardware zu prüfen).
@@ -117,9 +118,9 @@ XNTS steht für Xnotes. Die offizielle Web- und Installationsversion ist derzeit
 - `tests/physik.test.ts` rechnet Musterbericht, FR-Beispiele und X1-Folien nach (`pnpm test`: 75 Tests).
 - Offen: Freigabe der Test-App, danach Übernahme in die App; 3D-Modelle brauchen Three.js.
 
-## Lerngruppen und Infrastruktur
+## Lerngruppen
 
-Im Projektcode ist der Gruppen-Prototyp weiterhin vorhanden; der öffentliche Build und die Website schalten ihn ab. Seit 1.0.22 (nur Ausgabe mit Lerngruppen): „Meine Ebene“ liegt über dem Mitschrieb der Gruppennotiz – der Mitschrieb wird nur gelesen (auf diesem Gerät alle 2,5 s aufgefrischt), beide Ebenen sind einzeln ausblendbar, „Folgen“ wechselt zur übertragenen Notiz, „Hand heben“; Sprach- und Videoanruf sind eine gekennzeichnete Vorschau ohne Verbindung. Bestehende private Kopien bleiben unverändert erhalten. Übertragung, gemeinsame Bearbeitung auf mehreren Geräten, Einladungen und verbindliche Rollen brauchen ein Backend mit Echtzeit-Synchronisierung. Gruppenanrufe benötigen zusätzlich Telefonie-Infrastruktur. Diese Funktionen dürfen erst nach eigener Prüfung und Freigabe in die Produktseite und den offiziellen Release aufgenommen werden.
+Lerngruppen, Gruppenchat und gemeinsame Notizen sind seit 1.0.27 nicht mehr Teil dieses öffentlichen Projekts (Code, Website und Installationsdateien enthalten sie nicht). Eine Ausgabe mit Lerngruppen wird ausschließlich lokal gepflegt und nicht veröffentlicht.
 
 ## Speicherung und Datenschutz
 
@@ -143,6 +144,6 @@ pnpm run native:sync:android:solo
 ## Tests und bekannte Grenzen
 
 - `pnpm test` führt über 100 Node-Tests (inkl. `tests/importFormats.test.ts`: Seitenbereich, Duplikat-Erkennung, Dateitypen, ZIP-Leser, Markdown) für Stiftprofile, Kritzelradierer, Druck, Glättung, Leitungsgeometrie, Schaltsymbole, Formelschreibweisen, numerische Integrale, Formerkennung (`tests/shapeRecognition.test.ts`), Seitenteilung (`tests/pageSplit.test.ts`) und den Physik-Rechenkern aus.
-- TypeScript-Prüfung sowie Produktions-Builds der Solo- und Gruppen-Edition waren erfolgreich. Ein interaktiver Browserlauf konnte in dieser Umgebung nicht geöffnet werden; die Funktionen im Browser und die Eingabe mit Surface Pen bleiben am echten Gerät zu prüfen.
+- TypeScript-Prüfung sowie Produktions-Builds waren erfolgreich. Ein interaktiver Browserlauf konnte in dieser Umgebung nicht geöffnet werden; die Funktionen im Browser und die Eingabe mit Surface Pen bleiben am echten Gerät zu prüfen.
 - Die Stift-Diagnose zeigt Zeigergerät und Druck lokal an; Werte werden nicht gesendet. Tasten und Druck auf echter Surface-Pen-Hardware müssen noch am Gerät geprüft werden.
 - Für Android ist die APK installierbar, aber nicht signiert als Play-Store-Release. Für iOS fehlen weiterhin Mac-Build und Apple-Signierung.

@@ -3,7 +3,6 @@
 // npm i react react-dom pdfjs-dist | Tailwind CSS einrichten
 import { PenDiagnostic, PenPreview } from "./PenExtras";
 import { openTutorial } from "./Tutorial";
-import { GROUPS_ENABLED } from "./features";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
@@ -569,7 +568,7 @@ function MouseScrollbar({ getEl, contentKey }: { getEl: () => HTMLDivElement | n
   return <div className="xnts-scrollbar" aria-hidden="true"><div className="xnts-scrollbar__thumb" style={{ top: m.top, height: m.size }} onPointerDown={startDrag} /></div>;
 }
 
-export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = false, darkMode, theme, onThemeChange, onBackup, onRestore, compact, readOnly, onFocusChange, onOpenGroups, homeMode, underlayNoteId, underlayVisible = true, ownHidden = false }: { noteId: string; title?: string; onLibrary?: (show: boolean) => void; libraryOpen?: boolean; darkMode: boolean; theme: ThemePreference; onThemeChange: (theme: ThemePreference) => void; onBackup: () => void; onRestore: () => void; /** Lernraum: ohne Kunstbanner, damit die Notizfläche mehr Platz bekommt */ compact?: boolean; /** Nur ansehen (z. B. Gruppenmitglied ohne Schreibrecht): scrollen, zoomen, Seiten wechseln – aber nichts verändern */ readOnly?: boolean; /** meldet den Fokusmodus nach außen, damit Bibliothek bzw. Gruppenleisten mit ausgeblendet werden */ onFocusChange?: (on: boolean) => void; /** Lerngruppe öffnen (nur Ausgabe mit Lerngruppen) */ onOpenGroups?: () => void; /** Startbildschirm statt Bibliothek: der Knopf links führt zum Start */ homeMode?: boolean; /** Lerngruppe: Mitschrieb der gemeinsamen Notiz als nicht veränderbare Ebene unter den eigenen Notizen */ underlayNoteId?: string; underlayVisible?: boolean; ownHidden?: boolean }) {
+export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = false, darkMode, theme, onThemeChange, onBackup, onRestore, compact, readOnly, onFocusChange, homeMode }: { noteId: string; title?: string; onLibrary?: (show: boolean) => void; libraryOpen?: boolean; darkMode: boolean; theme: ThemePreference; onThemeChange: (theme: ThemePreference) => void; onBackup: () => void; onRestore: () => void; /** Lernraum: ohne Kunstbanner, damit die Notizfläche mehr Platz bekommt */ compact?: boolean; /** Nur ansehen: scrollen, zoomen, Seiten wechseln – aber nichts verändern */ readOnly?: boolean; /** meldet den Fokusmodus nach außen, damit die Bibliothek mit ausgeblendet wird */ onFocusChange?: (on: boolean) => void; /** Startbildschirm statt Bibliothek: der Knopf links führt zum Start */ homeMode?: boolean; }) {
   const toolbarId = useId();
   const [blocks, setBlocks] = useState<Block[]>([{ id: uid(), kind: "blank", height: 1600, gap: 0 }]);
   // Zuletzt benutzter Stift (Kugel, Füller, Blei, Marker, eigene) samt Größe und Farbe – bleibt beim Notizwechsel und
@@ -707,11 +706,6 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const textFields = useRef<TextField[]>([]);
   const imagesRef = useRef<ImageItem[]>([]);
   const stickiesRef = useRef<Sticky[]>([]);
-  // Mitschrieb-Ebene (Lerngruppe): wird nur gelesen und gezeichnet – Radierer, Lasso und Rückgängig betreffen nur die eigenen Notizen
-  const underlayRef = useRef<{ strokes: Stroke[]; texts: TextField[] } | null>(null);
-  const underlayVer = useRef(0);
-  const underlayShownRef = useRef(underlayVisible); underlayShownRef.current = underlayVisible;
-  const ownHiddenRef = useRef(ownHidden); ownHiddenRef.current = ownHidden;
   const [audioClips, setAudioClips] = useState<AudioClip[]>([]);
   const audioRef = useRef<AudioClip[]>([]); audioRef.current = audioClips;
   const [selImg, setSelImg] = useState<string | null>(null); // ausgewähltes Bild (nur mit dem Lasso)
@@ -1182,28 +1176,6 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     };
   }, [save, noteId]);
 
-  /* ───── Mitschrieb-Ebene laden (Lerngruppe) und regelmäßig auffrischen – auf diesem Gerät, ohne Server ───── */
-  const [, setUnderlayTick] = useState(0);
-  useEffect(() => {
-    if (!underlayNoteId) { underlayRef.current = null; return; }
-    let stop = false, last = "";
-    const load = async () => {
-      let st: { strokes?: Stroke[]; texts?: TextField[] } | undefined;
-      try { st = await kvGet<{ strokes?: Stroke[]; texts?: TextField[] }>("note:" + underlayNoteId); } catch { return; }
-      if (stop) return;
-      const strokesU = Array.isArray(st?.strokes) ? st!.strokes : [], textsU = Array.isArray(st?.texts) ? st!.texts : [];
-      let pts = 0; for (const s of strokesU) pts += s.pts.length;
-      const sig = `${strokesU.length}|${pts}|${textsU.length}|${textsU.map((t) => t.text.length).join(",")}`;
-      if (sig === last) return;
-      last = sig; underlayRef.current = { strokes: strokesU, texts: textsU }; underlayVer.current++;
-      setUnderlayTick((n) => n + 1); schedule();
-    };
-    void load();
-    const t = window.setInterval(() => void load(), 2500);
-    return () => { stop = true; window.clearInterval(t); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [underlayNoteId]);
-  useEffect(() => { schedule(); /* Ebenen ein-/ausblenden */ }, [underlayVisible, ownHidden]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ───── Leseposition je Notiz: beim Wiederöffnen genau dort weitermachen, wo man aufgehört hat (Position + Zoom) ───── */
   const viewKey = "xnts-view:" + noteId;
@@ -1435,7 +1407,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     };
     // Bildschirm → Ebene: Ebenen-Pixel (u, v) entspricht der Ausschnitt-Position (u + left − scrollLeft, v + top − scrollTop)
     const shiftX = sc.scrollLeft - left, shiftY = sc.scrollTop - top0;
-    const viewKey = `${Math.round(cw * dpr)}x${Math.round(ch * dpr)}|${left},${top0}|${sc.scrollLeft},${sc.scrollTop}|${z}|${offX()}|${paperDark}|${underlayVer.current}|${underlayShownRef.current}|${ownHiddenRef.current}|${tool}`;
+    const viewKey = `${Math.round(cw * dpr)}x${Math.round(ch * dpr)}|${left},${top0}|${sc.scrollLeft},${sc.scrollTop}|${z}|${offX()}|${paperDark}|${tool}`;
     const fastErase = eraseFast.current && !lv && !cur.current && !xf.current && !drag.current && !sel.current.size && !paperDark && !lasso.current
       && lastFullKey.current === viewKey && lastFullBlocks.current === blocksRef.current && cv.width === Math.round(cw * dpr) && performance.now() >= eraserPreviewUntil.current;
     eraseFast.current = false;
@@ -1458,8 +1430,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         return !(t + bb.y1 + m < R.y0 || t + bb.y0 - m > R.y1 || bb.x1 + m < R.x0 || bb.x0 - m > R.x1);
       };
       const one = (s: Stroke) => { if (!near(s)) return; if (s.tool === "highlighter") { if (hl) paint(hl, s, 0, 0, s.color, true, true, 1); } else paintAdaptive(ctx, s); };
-      if (underlayShownRef.current && underlayRef.current) underlayRef.current.strokes.forEach(one);
-      if (!ownHiddenRef.current) strokes.current.forEach(one);
+      strokes.current.forEach(one);
       ctx.restore(); hl?.restore();
       if (hv) { ctx.setLineDash([]); ctx.strokeStyle = "#64748b"; ctx.lineWidth = 1 / z; ctx.beginPath(); ctx.arc(hv.x, hv.y, r, 0, 7); ctx.stroke(); ringRect.current = { x0: hv.x - r - 2 / z, y0: hv.y - r - 2 / z, x1: hv.x + r + 2 / z, y1: hv.y + r + 2 / z }; }
       else ringRect.current = null;
@@ -1478,7 +1449,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     // Während ein Strich entsteht, ändern sich nur dessen Punkte: die fertigen Striche kommen dann aus dem Zwischenspeicher
     const cache = inkCache.current, live = cur.current;
     const cacheable = !!live && live.tool !== "highlighter" && !lv && !xf.current && !drag.current;
-    const cacheKey = cacheable ? `${cv.width}x${cv.height}|${left},${top0}|${sc.scrollLeft},${sc.scrollTop}|${z}|${offX()}|${paperDark}|${underlayVer.current}|${underlayShownRef.current}|${ownHiddenRef.current}` : "";
+    const cacheKey = cacheable ? `${cv.width}x${cv.height}|${left},${top0}|${sc.scrollLeft},${sc.scrollTop}|${z}|${offX()}|${paperDark}` : "";
     const fromCache = cacheable && !!cache.canvas && cache.key === cacheKey && cache.strokes === strokes.current && cache.blocks === blocksRef.current;
     if (!cacheable) { cache.key = ""; cache.strokes = null; }
     // Textmarker liegen auf EIGENEN Ebenen-Canvases UNTER der Handschrift-Ebene (z-Index) und werden per CSS-Mischmodus
@@ -1513,16 +1484,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       return c;
     });
     const paintHl = (s: Stroke, ox = 0, oy = 0) => { for (const c of hlCtx) if (c) paint(c, s, ox, oy, s.color, true, true, 1); };
-    const under = !fromCache && underlayShownRef.current ? underlayRef.current : null;
-    if (under) for (const s of under.strokes) { // Mitschrieb der Lehrkraft zuerst, die eigenen Notizen liegen darüber
-      const top = topsRef.current[s.blockId];
-      if (top === undefined) continue;
-      const bb = bbox(s), bleed = s.tool === "highlighter" ? s.size * 2.5 : 0;
-      if (top + bb.y1 + bleed < v0 || top + bb.y0 - bleed > v1) continue;
-      if (s.tool === "highlighter") paintHl(s); else paintAdaptive(ctx, s);
-    }
     if (fromCache) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(cache.canvas!, 0, 0); ctx.restore(); }
-    else for (const s of (ownHiddenRef.current ? [] : strokes.current)) {
+    else for (const s of strokes.current) {
       const hl = s.tool === "highlighter";
       const top = topsRef.current[s.blockId] ?? 0, bb = bbox(s), isSel = sel.current.has(s.id);
       const oy = isSel ? dragOff.current.y : 0;
@@ -3968,9 +3931,6 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               {audioUrl && <audio key={audioUrl.id} src={audioUrl.url} controls autoPlay />}
             </div>}
           </span>}
-          {onOpenGroups && <button type="button" className="xnts-tools__btn xnts-tools__solo" onClick={onOpenGroups} title="Lerngruppe (Prototyp): gemeinsam bearbeiten, live übertragen, Gruppenanruf" aria-label="Lerngruppe öffnen">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="9" cy="8" r="3.2" /><path d="M3 20c.6-3.3 3-5 6-5s5.4 1.7 6 5" /><circle cx="17" cy="9" r="2.4" /><path d="M16.5 14.2c2.4.2 4 1.7 4.5 4.3" /></svg>
-          </button>}
           <button type="button" className="xnts-tools__btn xnts-tools__solo notiz-toolbar__settings" aria-pressed={settingsOpen} onClick={() => setSettingsOpen(!settingsOpen)} aria-expanded={settingsOpen} aria-controls="notizraum-settings" title="Einstellungen" aria-label="Einstellungen">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
           </button>
@@ -4266,9 +4226,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 </div>
               ))}
             </div>
-            {underlayVisible && underlayRef.current?.texts.map((t) => <div key={"u-" + t.id} className="absolute xnts-underlay-text" aria-hidden="true"
-              style={{ left: t.x * zoom, top: ((topsRef.current[t.blockId] ?? 0) + t.y) * zoom, width: t.width * zoom, fontSize: t.fontSize * zoom, color: displayInk(t.color, paperAtY((topsRef.current[t.blockId] ?? 0) + t.y)) }}>{t.text}</div>)}
-            {(ownHidden ? [] : textFields.current).map((tf0) => { const tf = liveText(tf0), expression = functionExpressionFromText(tf.text); return (
+            {textFields.current.map((tf0) => { const tf = liveText(tf0), expression = functionExpressionFromText(tf.text); return (
               <div key={tf.id} className="absolute" style={{ left: tf.x * zoom, top: ((topsRef.current[tf.blockId] ?? 0) + tf.y) * zoom, width: tf.width * zoom, pointerEvents: tool === "text" && !readOnly ? "auto" : "none" }}>
                 {tool === "text" && <div title="Verschieben" onPointerDown={(e) => startTextDrag(e, tf)} className="absolute -top-4 -left-1 w-6 h-4 rounded-t bg-blue-500/80 cursor-move" />}
                 <textarea id={"tf-" + tf.id} value={tf.text} rows={1} spellCheck={false} readOnly={readOnly || tool !== "text" || sel.current.has(tf.id)} tabIndex={tool === "text" ? 0 : -1} onPointerDown={(e) => e.stopPropagation()}
@@ -4400,7 +4358,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             </section>
             <section className="notiz-settings-section">
               <h3>Hilfe</h3><button className={btn(false)} onClick={() => { setSettingsOpen(false); openTutorial("overview"); }}>Visuelle Anleitungen ansehen</button>
-              <p>Öffne jederzeit kurze Anleitungen zu Bibliothek, Stift, Linien, Gesten{GROUPS_ENABLED ? " und Lerngruppen (Prototyp)" : ""} sowie Datensicherung.</p>
+              <p>Öffne jederzeit kurze Anleitungen zu Bibliothek, Stift, Linien, Gesten sowie Datensicherung.</p>
             </section>
             <section className="notiz-settings-section">
               <h3>Werkzeugleiste</h3>

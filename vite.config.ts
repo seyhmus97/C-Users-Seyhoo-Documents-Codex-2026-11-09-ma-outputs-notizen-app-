@@ -5,15 +5,13 @@ import { VitePWA } from "vite-plugin-pwa";
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, ".", "VITE_");
-  // --mode native / native-solo: eingebettete App (Tauri/Capacitor); --mode solo / native-solo: Edition ohne Lerngruppen und Gruppenchat
+  // --mode native / native-solo: eingebettete App (Tauri/Capacitor). „solo“ im Modusnamen ist historisch – es gibt nur noch diese eine Ausgabe.
   const nativeShell = env.VITE_NATIVE_SHELL === "1" || mode === "native" || mode === "native-solo";
-  const solo = env.VITE_XNTS_EDITION === "solo" || mode === "solo" || mode === "native-solo";
   const base = nativeShell ? "./" : env.VITE_BASE_PATH || "/";
   const input: Record<string, string> = nativeShell ? { index: "app.html" } : { landing: "index.html", app: "app.html" };
 
   return {
     base,
-    define: { "import.meta.env.VITE_XNTS_EDITION": JSON.stringify(solo ? "solo" : "full") },
     build: {
       rolldownOptions: { input },
     },
@@ -32,7 +30,7 @@ export default defineConfig(({ mode }) => {
           id: base,
           name: "XNTS — Xnotes",
           short_name: "XNTS",
-          description: solo ? "Notizen, PDFs und kunstinspirierte Schreibflächen – auch offline." : "Notizen, PDFs, Lerngruppen mit Gruppenchat und kunstinspirierte Schreibflächen – auch offline.",
+          description: "Notizen, PDFs und kunstinspirierte Schreibflächen – auch offline.",
           lang: "de-DE",
           start_url: base + "app.html",
           scope: base,

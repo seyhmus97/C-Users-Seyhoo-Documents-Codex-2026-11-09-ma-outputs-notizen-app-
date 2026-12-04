@@ -1,6 +1,5 @@
 // XNTS: visuelle Einführung beim ersten Start und Themenübersicht zum späteren Nachschlagen.
 import { useEffect, useRef, useState } from "react";
-import { GROUPS_ENABLED } from "./features";
 import TutorialArt, { type TutorialArtKey } from "./TutorialArt";
 
 const SEEN_KEY = "xnts-tutorial-seen";
@@ -8,19 +7,18 @@ export const OPEN_TUTORIAL_EVENT = "xnts-open-tutorial";
 type TutorialMode = "overview" | "walkthrough";
 export const openTutorial = (mode: TutorialMode = "overview") => window.dispatchEvent(new CustomEvent(OPEN_TUTORIAL_EVENT, { detail: { mode } }));
 
-type Step = { key: TutorialArtKey; title: string; body: string[]; tag?: { cls: string; text: string }; groups?: boolean };
+type Step = { key: TutorialArtKey; title: string; body: string[]; tag?: { cls: string; text: string } };
 const ALL_STEPS: Step[] = [
-  { key: "welcome", title: "Willkommen bei XNTS", body: [GROUPS_ENABLED ? "XNTS verbindet persönliche Notizen, PDFs, Unterricht und Lerngruppen." : "XNTS verbindet persönliche Notizen, PDFs und Unterricht auf einer ruhigen Schreibfläche.", "Deine Inhalte bleiben auf diesem Gerät. Die Notizfläche ist groß, die Bibliothek hilft dir beim Ordnen."], tag: { cls: "local", text: "lokal gespeichert" } },
+  { key: "welcome", title: "Willkommen bei XNTS", body: ["XNTS verbindet persönliche Notizen, PDFs und Unterricht auf einer ruhigen Schreibfläche.", "Deine Inhalte bleiben auf diesem Gerät. Die Notizfläche ist groß, die Bibliothek hilft dir beim Ordnen."], tag: { cls: "local", text: "lokal gespeichert" } },
   { key: "library", title: "Bibliothek ordnen", body: ["Lege Ordner und Notizen an. Ordner können aufgeklappt, eingefärbt und mit einem Symbol versehen werden.", "Über die Suche findest du Themen und Ordner schnell wieder. Mit ⋯ kannst du Einträge umbenennen, verschieben oder löschen.", "Backup, Installation und weitere Hilfe findest du im Menü ⋯ oben in der Bibliothek."] },
   { key: "writing", title: "Schreiben & Stifte", body: ["Wähle in der Werkzeugleiste Kugelschreiber, Füller, Bleistift oder Marker. Druck und Glättung stellst du unter Einstellungen › Stift & Handschrift ein.", "Mit einem Surface Pen radiert die Rückseite. Die Seitentaste lässt sich in den Einstellungen belegen."] },
   { key: "lines", title: "Linien & Formen", body: ["Strichende ruhig halten: Linien und einfache Formen werden sauber geglättet.", "Den Winkel einer fertigen Linie änderst du mit dem Lasso: Linie antippen, einen violetten Endpunkt ziehen. Das 15°-Raster ist optional; Strg+Z macht Änderungen rückgängig."] },
   { key: "circuits", title: "Schaltbilder", body: ["Markiere eine Schaltung mit dem Lasso und wähle „Schaltbild glätten“. Eindeutige Leitungen werden begradigt und Enden können an Formen andocken.", "Handschrift, Kurven und von Hand eingestellte Winkel bleiben erhalten. Virtuelle Laborgeräte findest du in der Werkzeugleiste."] },
-  { key: "groups", title: "Lerngruppen, Chat & Anrufe", groups: true, body: ["Im Lernraum siehst du Gruppennotizen, Rollen, Rechte, Übertragung, Chat und Anrufe als Prototyp. Inhalte und Nachrichten bleiben derzeit auf diesem Gerät.", "Echte Synchronisierung, Live-Übertragung, verbindliche Rechte und Anrufe benötigen noch Backend-, Echtzeit- und Telefonie-Dienste."], tag: { cls: "prototype", text: "Prototyp · Backend/Realtime erforderlich" } },
   { key: "focus", title: "Mehr Platz für die Notiz", body: ["„Leiste −“ zeigt die Werkzeugleiste in einer Zeile. Seitliches Wischen bringt weitere Werkzeuge ins Bild.", "„Fokus“ blendet Leisten und Bibliothek aus. Mit „✕ Leisten“ oder Esc kehrst du zur normalen Ansicht zurück.", "Die Bibliothek lässt sich am Griff ‹‖› schmaler ziehen oder einklappen."] },
   { key: "gestures", title: "Hand auflegen & Gesten", body: ["Finger zeichnen nicht: Mit einem Finger scrollst du, mit zwei Fingern verschiebst und zoomst du.", "Unter Einstellungen › Handballen & Finger stellst du deine Schreibhand ein oder schaltest Scrollen mit einem Finger ab."] },
   { key: "backup", title: "Sichern & wiederherstellen", body: ["Ein Backup enthält Notizen, PDFs und Einstellungen. Du kannst es unter Einstellungen › Speicherung & Export oder im Bibliotheksmenü erstellen.", "Beim Wiederherstellen ersetzt das Backup die lokalen Inhalte auf diesem Gerät. Die Anleitung findest du jederzeit in Einstellungen › Hilfe."] },
 ];
-const STEPS = ALL_STEPS.filter((step) => GROUPS_ENABLED || !step.groups);
+const STEPS = ALL_STEPS;
 
 export default function Tutorial() {
   const firstRun = (() => { try { return !localStorage.getItem(SEEN_KEY); } catch { return false; } })();

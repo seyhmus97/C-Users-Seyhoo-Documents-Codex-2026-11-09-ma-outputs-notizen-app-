@@ -3,9 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRegisterSW } from "virtual:pwa-register/react";
 import NoteCanvas, { flushNote, kvAll, kvDel, kvGet, kvReplaceAll, kvSet, rasterKey } from "./NoteCanvas";
 import { saveFile } from "./saveFile";
-import StudySpace from "./StudySpace";
 import Tutorial, { openTutorial } from "./Tutorial";
-import { GROUPS_ENABLED } from "./features";
 
 const toB64 = (b: ArrayBuffer) => { let s = ""; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
 const fromB64 = (t: string) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0)).buffer;
@@ -52,7 +50,6 @@ export default function App() {
   });
   const [nodes, setNodes] = useState<N[]>([]);
   const [active, setActive] = useState<string | null>(null);
-  const [studySpace, setStudySpace] = useState(false);
   // Startbildschirm wie in GoodNotes (Ordner und Notizbücher als Kacheln); die bisherige Bibliothek lässt sich in den Einstellungen einschalten
   const [classic, setClassic] = useState(() => { try { return localStorage.getItem("xnts-classic-library") === "true"; } catch { return false; } });
   const [home, setHome] = useState(() => { try { return localStorage.getItem("xnts-classic-library") !== "true"; } catch { return true; } });
@@ -388,9 +385,8 @@ export default function App() {
       </button>))}</div>;
   };
 
-  // Im Lernraum gehört die Breite der Gruppennotiz: die persönliche Bibliothek bleibt dort ausgeblendet
-  const homeVisible = !classic && home && !(GROUPS_ENABLED && studySpace);
-  const showLib = lib && !(GROUPS_ENABLED && studySpace) && !homeVisible && classic;
+  const homeVisible = !classic && home;
+  const showLib = lib && !homeVisible && classic;
   const openFromHome = (n: N) => {
     if (n.type === "folder") { setHomeFolder(n.id); setQ(""); return; }
     setActive(n.id); patch(n.id, { opened: Date.now() }); setHome(false); setQ("");
@@ -415,8 +411,6 @@ export default function App() {
       <header className="xnts-home__bar">
         <img src={import.meta.env.BASE_URL + "notizraum-logo.svg"} alt="XNTS" className="xnts-home__logo" />
         <label className="xnts-home__search"><span aria-hidden="true">⌕</span><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Notizen und Ordner suchen" aria-label="Notizen und Ordner suchen" />{q && <button type="button" aria-label="Suche leeren" onClick={() => setQ("")}>×</button>}</label>
-        {GROUPS_ENABLED && <button type="button" className="xnts-home__iconbtn" onClick={() => setStudySpace(true)} title="Lerngruppen & Chat (Prototyp)" aria-label="Lerngruppen öffnen">
-          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2" /><path d="M3 20c.6-3.3 3-5 6-5s5.4 1.7 6 5" /><circle cx="17" cy="9" r="2.4" /><path d="M16.5 14.2c2.4.2 4 1.7 4.5 4.3" /></svg></button>}
         <div className="notiz-library-more-wrap">
           <button type="button" className="xnts-home__iconbtn" aria-haspopup="menu" aria-expanded={libraryMenu} onClick={() => setLibraryMenu((v) => !v)} title="Mehr" aria-label="Mehr">⋯</button>
           {libraryMenu && <div className="notiz-library-more-menu xnts-home__menu" role="menu" onKeyDown={(e) => { if (e.key === "Escape") setLibraryMenu(false); }}>
@@ -512,7 +506,6 @@ export default function App() {
             <div className="notiz-library-views" role="group" aria-label="Ansicht der Bibliothek">
               {LIB_VIEWS.map((v) => <button key={v.id} type="button" title={v.hint} aria-pressed={libView === v.id} className={libView === v.id ? "is-active" : ""} onClick={() => setLibView(v.id)}>{v.label}</button>)}
             </div>
-            {GROUPS_ENABLED && <button onClick={() => setStudySpace(true)} className="notiz-library-groups"><span>👥 Lerngruppen &amp; Chat</span><small>Prototyp</small><b aria-hidden="true">›</b></button>}
             <div className="notiz-library-more-wrap">
               <button className="notiz-library-more" aria-haspopup="menu" aria-expanded={libraryMenu} onClick={() => setLibraryMenu((v) => !v)}>⋯ <span>Mehr</span></button>
               {libraryMenu && <div className="notiz-library-more-menu" role="menu" onKeyDown={(e) => { if (e.key === "Escape") setLibraryMenu(false); }}>
@@ -546,10 +539,8 @@ export default function App() {
       {(showLib || homeVisible) && entryMenu()}
       <Tutorial />
       <main className="flex-1 min-w-0 flex h-screen">
-        {homeVisible ? homeScreen() : GROUPS_ENABLED && studySpace ? (
-          <StudySpace onBack={() => setStudySpace(false)} darkMode={darkMode} theme={theme} onThemeChange={setTheme} onBackup={backup} onRestore={() => restoreInput.current?.click()} />
-        ) : active && byId(active) ? (
-          <NoteCanvas key={active} noteId={active} title={pathOf(active)} libraryOpen={classic ? lib : false} onLibrary={classic ? setLib : () => { void flushNote(); setHome(true); }} homeMode={!classic} onOpenGroups={GROUPS_ENABLED ? () => setStudySpace(true) : undefined} onFocusChange={onNoteFocus} darkMode={darkMode} theme={theme} onThemeChange={setTheme} onBackup={backup} onRestore={() => restoreInput.current?.click()} />
+        {homeVisible ? homeScreen() : active && byId(active) ? (
+          <NoteCanvas key={active} noteId={active} title={pathOf(active)} libraryOpen={classic ? lib : false} onLibrary={classic ? setLib : () => { void flushNote(); setHome(true); }} homeMode={!classic} onFocusChange={onNoteFocus} darkMode={darkMode} theme={theme} onThemeChange={setTheme} onBackup={backup} onRestore={() => restoreInput.current?.click()} />
         ) : (
           <div className="m-auto text-center text-slate-500 space-y-3">
             <p>Wähle ein Thema oder lege eine Notiz an.</p>
