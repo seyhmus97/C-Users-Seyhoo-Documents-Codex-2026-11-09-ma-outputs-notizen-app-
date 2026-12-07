@@ -1338,11 +1338,20 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     } else {
       // Kugelschreiber/Füller: EIN gefüllter Umriss mit gleitender Breite (wie GoodNotes). Früher wurde jedes Segment einzeln
       // mit runden Kappen gezeichnet – an jedem Breitenwechsel saß ein kleiner Knubbel, der Strich wirkte unruhig und „billig“.
-      const W = new Float64Array(n);
+      const W = new Float64Array(n), A = new Float64Array(n);
+      for (let i = 1; i < n; i++) A[i] = A[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y);
+      // Ein- und Auslauf wie bei GoodNotes: der Strich setzt schmal an und läuft schmal aus (Füller deutlich, Kugelschreiber
+      // leicht) statt mit dicken runden Enden zu beginnen und aufzuhören. Länge in Dokumenteinheiten → unabhängig vom Zoom.
+      const fountain = kind === "fountain" && !shaped, ball = !shaped && kind !== "fountain";
+      const taperLen = Math.min((fountain ? 4 : 2.2) * s.size + 2, A[n - 1] * 0.3), taperMin = fountain ? 0.28 : 0.55;
       for (let i = 0; i < n; i++) {
         // Richtung über mehrere Punkte (Füller-Feder): einzelne Mini-Segmente springen bei langsamen Zügen
         const da = Math.max(0, i - 3), db = Math.min(n - 1, i + 3);
-        W[i] = widthAt(i, P[db].x - P[da].x, P[db].y - P[da].y);
+        W[i] = inkWidth(kind, s.size, clamp(adjustPressure(P[i].p, pressureSensitivity) * (0.5 + stF / 2), 0.05, 1), P[db].x - P[da].x, P[db].y - P[da].y, shaped);
+        if ((fountain || ball) && taperLen > 0) {
+          const d = Math.min(taperStart ? A[i] : Infinity, taperEnd ? A[n - 1] - A[i] : Infinity) / taperLen;
+          if (d < 1) { const e = d * d * (3 - 2 * d); W[i] *= taperMin + (1 - taperMin) * e; }
+        }
       }
       // Breite in beide Richtungen beruhigen → keine sprunghaften Breitenwechsel
       for (let i = 1; i < n; i++) W[i] = W[i - 1] + (W[i] - W[i - 1]) * 0.35;

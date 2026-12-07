@@ -130,3 +130,18 @@ test("d und b (Bauch + nachgezogener Stamm) sind keine Kritzel und löschen kein
     assert.equal(info, null, name + " gilt nicht als Kritzel");
   }
 });
+
+/* Bildschirmaufnahme 7. Dez.: in „Ableitung“ verschwand das „un“, in „bequem“ das „m“ – Schreibschrift mit mehreren
+   Auf-und-ab-Bögen (u, n, m, i) galt als Kritzel und löschte sich selbst. */
+test("Schreibschrift mit Auf-und-ab-Bögen (un, m, nun, ii, uuu) ist kein Kritzel", () => {
+  seed = 11;
+  const path = (wp: number[][], s: number) => { const o: P[] = []; for (let k = 1; k < wp.length; k++) for (let i = 0; i < 10; i++) { const t = i / 10; o.push({ x: (wp[k - 1][0] + (wp[k][0] - wp[k - 1][0]) * t) * s + (rnd() - 0.5) * 0.5, y: (wp[k - 1][1] + (wp[k][1] - wp[k - 1][1]) * t) * s + (rnd() - 0.5) * 0.5 }); } return o; };
+  const H = 10, words: Record<string, number[][]> = {
+    un: [[0, 0], [0, 8], [2, H], [5, 8], [6, 0], [6, 8], [7, H], [9, 4], [10, 0], [12, 0], [13, 3], [13, H], [13.3, 3], [16, 0], [18, 2], [18, H], [20, 9]],
+    m: [[0, H], [0, 0], [0.3, H], [0.5, 2], [3, 0], [5, 2], [5, H], [5.2, 2], [8, 0], [10, 2], [10, H]],
+    nun: [[0, H], [0, 0], [0.3, H], [0.5, 2], [3, 0], [5, 2], [5, H], [6, 8], [7, 0], [7, 8], [9, H], [11, 8], [12, 0], [12, 8], [13, H], [14, 3], [14, 0], [14.3, H], [14.5, 2], [17, 0], [19, 2], [19, H]],
+    ii: [[0, 0], [0, H], [2, H], [3, 0], [3, H], [5, H], [6, 0], [6, H]],
+    uuu: [[0, 0], [0, 8], [2, H], [5, 8], [6, 0], [6, H], [8, 8], [9, 0], [9, 8], [11, H], [14, 8], [15, 0], [15, H]],
+  };
+  for (const [name, wp] of Object.entries(words)) for (const zoom of [1, 2.5, 4]) assert.equal(scribbleInfo(path(wp, zoom * 2), 1 / zoom), null, `${name} bei ${zoom * 100} %`);
+});
