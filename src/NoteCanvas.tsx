@@ -21,7 +21,7 @@ import { analyzeCircuitStrokes, type CircuitAnalysis } from "./circuitRecognitio
 import { junctionPoints, recognizeSymbols, type SymbolInput } from "./circuitSymbols";
 import type { PenKind } from "./penTypes";
 import { extendCollinearLine, lineAngleDegrees, snapRadians, snapToAngle, straightLineSpan } from "./lineGeometry";
-import { adjustPressure, createInkFilter, filterInk, fountainTaper, inkWidth, pencilLook, recognizePolyline, smoothInk, smoothStroke, stabilize, trimHoldTail, type PolylineOptions } from "./inkEngine";
+import { adjustPressure, beautifyInk, createInkFilter, filterInk, fountainTaper, inkOutline, inkWidth, pencilLook, recognizePolyline, smoothStroke, trimHoldTail, type PolylineOptions } from "./inkEngine";
 import { straightenWire, tidyCircuit, type TidyItem } from "./circuitTidy";
 import { recognizeShape, stripEndHooks, type Shape } from "./shapeRecognition";
 import { canMerge, cropOf, mergeBlocks, MIN_PART, partOf, splitBlocks, suggestSplit, type Crop } from "./pageSplit";
@@ -991,15 +991,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       flash(analysis ? `Schaltbild erkannt: ${analysis.summary}` : "Keine Leitung oder Grundform in der Auswahl erkannt");
     }
   };
-  /** Glättung beim Schreiben: etwas kräftiger als der Regler-Wert (Standard 50 % → ruhige, stabile Schrift ohne spürbare Verzögerung) */
-  const liveSmooth = () => Math.min(1, inkSmoothingRef.current * 1.5);
-  /** Handschrift beruhigen: Glättung über ein Stück Strichlänge (wie GoodNotes) plus feine Nachglättung. Start, Ende und echte
-   *  Ecken bleiben stehen. Dieselbe Funktion zeigt den entstehenden Strich an und speichert ihn → nichts springt beim Absetzen. */
-  const inkFinish = (pts: Pt[]): Pt[] => {
+  /** Handschrift verschönern wie GoodNotes (beautifyInk): Aufsetz-/Abhebehaken weg, gleichmäßig abgetastet, Zittern und
+   *  Wackeln langer Striche geglättet, Buchstabenformen, Ecken und Enden bleiben. Dieselbe Funktion zeigt den entstehenden
+   *  Strich an (`live`: das Ende ist noch offen, der Abhebehaken wird erst beim Absetzen entfernt) und speichert ihn. */
+  const inkFinish = (pts: Pt[], live = false): Pt[] => {
     const s = inkSmoothingRef.current;
     if (s <= 0 || pts.length < 4) return pts;
-    const u = 1 / zoomRef.current;
-    return smoothInk(smoothStroke(pts, Math.min(1, s * 1.3 + 0.1), u), Math.min(1, s + 0.15), u);
+    return beautifyInk(pts, clamp(0.15 + s * 1.1, 0, 1), 1 / zoomRef.current, { trimEnd: !live });
   };
   const HOLD_MS = 450;    // Haltezeit bis zum Glätten (Stift bleibt unten)
   const HOLD_UP_MS = 380; // Stift so lange ruhig gehalten und dann abgesetzt – zählt ebenfalls als „Halten“
@@ -1337,22 +1335,33 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         ctx.lineWidth = widthAt(i, 0, 0);
         ctx.beginPath(); ctx.moveTo(P[i - 1].x + ox, top + P[i - 1].y); ctx.lineTo(P[i].x + ox, top + P[i].y); ctx.stroke();
       }
-    } else { // Kugelschreiber/Füller: je Segment eine quadratische Kurve von Mitte zu Mitte, Breite gleitend angepasst
-      let sx = P[0].x + ox, sy = top + P[0].y, w = widthAt(1, P[1].x - P[0].x, P[1].y - P[0].y);
-      for (let i = 1; i < n; i++) {
-        const last = i === n - 1;
-        const ex = last ? P[i].x + ox : (P[i].x + P[i + 1].x) / 2 + ox;
-        const ey = last ? top + P[i].y : top + (P[i].y + P[i + 1].y) / 2;
-        // Richtung über mehrere Punkte messen: bei langsamen Zügen liegen die Messpunkte <1 px auseinander und die
-        // Richtung einzelner Mini-Segmente springt – beim Füller ließ das die Breite flattern („Wackeln“).
+    } else {
+      // Kugelschreiber/Füller: EIN gefüllter Umriss mit gleitender Breite (wie GoodNotes). Früher wurde jedes Segment einzeln
+      // mit runden Kappen gezeichnet – an jedem Breitenwechsel saß ein kleiner Knubbel, der Strich wirkte unruhig und „billig“.
+      const W = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        // Richtung über mehrere Punkte (Füller-Feder): einzelne Mini-Segmente springen bei langsamen Zügen
         const da = Math.max(0, i - 3), db = Math.min(n - 1, i + 3);
-        w += (widthAt(i, P[db].x - P[da].x, P[db].y - P[da].y) - w) * 0.45; // keine sprunghaften Breitenwechsel zwischen Segmenten
-        ctx.lineWidth = w;
-        ctx.beginPath(); ctx.moveTo(sx, sy);
-        if (last) ctx.lineTo(ex, ey); else ctx.quadraticCurveTo(P[i].x + ox, top + P[i].y, ex, ey);
-        ctx.stroke();
-        sx = ex; sy = ey;
+        W[i] = widthAt(i, P[db].x - P[da].x, P[db].y - P[da].y);
       }
+      // Breite in beide Richtungen beruhigen → keine sprunghaften Breitenwechsel
+      for (let i = 1; i < n; i++) W[i] = W[i - 1] + (W[i] - W[i - 1]) * 0.35;
+      for (let i = n - 2; i >= 0; i--) W[i] = W[i + 1] + (W[i] - W[i + 1]) * 0.35;
+      const { left: Lf, right: Rt } = inkOutline(P, W);
+      let minW = Infinity; for (let i = 0; i < n; i++) if (W[i] < minW) minW = W[i];
+      ctx.beginPath();
+      ctx.moveTo(Lf[0] + ox, top + Lf[1]);
+      for (let i = 1; i < n - 1; i++) ctx.quadraticCurveTo(Lf[i * 2] + ox, top + Lf[i * 2 + 1], (Lf[i * 2] + Lf[i * 2 + 2]) / 2 + ox, top + (Lf[i * 2 + 1] + Lf[i * 2 + 3]) / 2);
+      ctx.lineTo(Lf[(n - 1) * 2] + ox, top + Lf[(n - 1) * 2 + 1]);
+      ctx.lineTo(Rt[(n - 1) * 2] + ox, top + Rt[(n - 1) * 2 + 1]);
+      for (let i = n - 2; i > 0; i--) ctx.quadraticCurveTo(Rt[i * 2] + ox, top + Rt[i * 2 + 1], (Rt[i * 2] + Rt[i * 2 - 2]) / 2 + ox, top + (Rt[i * 2 + 1] + Rt[i * 2 - 1]) / 2);
+      ctx.lineTo(Rt[0] + ox, top + Rt[1]);
+      ctx.closePath(); ctx.fill();
+      // Mittellinie in der schmalsten Breite darüber: schließt Falten des Umrisses in engen Kurven und an Ecken
+      ctx.lineWidth = minW; centerline(); ctx.stroke();
+      // runde Strichenden in ihrer echten Breite
+      ctx.beginPath(); ctx.arc(P[0].x + ox, top + P[0].y, W[0] / 2, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.arc(P[n - 1].x + ox, top + P[n - 1].y, W[n - 1] / 2, 0, 7); ctx.fill();
     }
     ctx.restore();
   };
@@ -1505,7 +1514,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       // Vorhergesagte Stiftpunkte (Pointer Events: getPredictedEvents) nur anzeigen – das verkürzt den sichtbaren Abstand
       // zwischen Stiftspitze und Tinte. Gespeichert wird ausschließlich, was der Stift wirklich gezeichnet hat.
       // Live dieselbe Glättung wie beim Speichern; die Stiftspitze (letzter Punkt) bleibt exakt am Stift
-      const base = !live.raw && !live.tape && !snapInfo.current ? inkFinish(live.pts) : live.pts;
+      const base = !live.raw && !live.tape && !snapInfo.current ? inkFinish(live.pts, true) : live.pts;
       const pred = predicted.current, withPred = pred && pred.length && live.tool === "pen" && !snapInfo.current ? base.concat(pred) : base;
       const shown = withPred === live.pts ? live : { ...live, pts: withPred };
       if (shown.tool === "highlighter") paintHl(shown); else paintAdaptive(ctx, shown);
@@ -2318,9 +2327,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           continue;
         }
         const pts = cur.current.pts, last = pts[pts.length - 1], ly = d.y - topsRef.current[cur.current.blockId], md = MIN_DIST / zoomRef.current;
-        // Stabilisierung je nach Tempo: langsame Züge werden ruhig (kein Wackeln), schnelle Schrift bleibt direkt am Stift
-        // Ruhige Handschrift wie früher: fester Tiefpass je Punkt (die Linie folgt dem Stift weich, ohne Zittern)
-        const f = inkSmoothingRef.current > 0 ? stabilize(last, { x: d.x, y: ly }, liveSmooth(), zoomRef.current) : { x: d.x, y: ly };
+        // Eingabe nur leicht und tempoabhängig filtern (1-Euro-Filter): Mikrozittern weg, Verzug ≤ ≈ 1–2 px auch bei schneller
+        // Schrift. Der frühere feste Tiefpass hinkte hinterher – beim Absetzen sprang das Ende zum Stift („kleine Haken“).
+        // Die eigentliche Beruhigung macht inkFinish räumlich über die Strichlänge, ohne Zeitverzug.
+        const f = inkSmoothingRef.current > 0 ? filterInk(inkFilter.current, d.x, ly, ev.timeStamp || e.timeStamp, inkSmoothingRef.current, zoomRef.current, true) : { x: d.x, y: ly };
         const ddx = f.x - last.x, ddy = f.y - last.y;
         if (ddx * ddx + ddy * ddy >= md * md) { // Mikro-Zittern überspringen
           const rawP = e.pointerType === "pen" ? (ev.pressure > 0 ? ev.pressure : last.p) : 0.5;
@@ -2351,16 +2361,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       }
       else if (drag.current) { dragOff.current = { x: dragOff.current.x + d.x - drag.current.x, y: dragOff.current.y + d.y - drag.current.y }; drag.current = d; }
     }
-    // Vorhersage der nächsten Stiftpunkte (Pointer Events: getPredictedEvents) – nur angezeigt, nicht gespeichert
-    const live = cur.current;
-    if (live && live.tool === "pen" && !snapInfo.current && e.pointerType !== "mouse") {
-      const pe = e.nativeEvent.getPredictedEvents?.();
-      if (pe && pe.length) {
-        const fc = { ...inkFilter.current }, top = topsRef.current[live.blockId] ?? 0, lp = live.pts[live.pts.length - 1].p;
-        let prev: { x: number; y: number } = live.pts[live.pts.length - 1]; void fc;
-        predicted.current = pe.slice(0, 3).map((pv) => { const d = toDoc(pv.clientX, pv.clientY), q = inkSmoothingRef.current > 0 ? stabilize(prev, { x: d.x, y: d.y - top }, liveSmooth(), zoomRef.current) : { x: d.x, y: d.y - top }; prev = q; return { x: q.x, y: q.y, p: lp }; });
-      } else predicted.current = null;
-    }
+    // Keine vorhergesagten Stiftpunkte mehr anzeigen: bei Richtungswechseln (Buchstabenbögen) lag die Vorhersage daneben
+    // und zeichnete kurz einen falschen Ausläufer an die Spitze, der im nächsten Bild verschwand – sichtbares Zucken/Haken.
+    predicted.current = null;
     if ((xf.current || drag.current) && textFields.current.some((t) => sel.current.has(t.id))) bump(); // Textfeld-Vorschau
     schedule();
   };
@@ -2400,7 +2403,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         // Die Stabilisierung hinkt dem Stift minimal hinterher: beim Absetzen den echten Endpunkt ergänzen …
         const d = toDoc(e.clientX, e.clientY), last = stroke.pts[stroke.pts.length - 1], ly = d.y - (topsRef.current[stroke.blockId] ?? 0);
         const gap = Math.hypot(d.x - last.x, ly - last.y);
-        if (e.type !== "pointercancel" && gap >= MIN_DIST / zoomRef.current && gap < 40 / zoomRef.current) stroke.pts.push({ x: d.x, y: ly, p: last.p });
+        // Nur einen winzigen Rest (≤ 3 px) ergänzen – ein größerer Sprung beim Abheben war der Haken am Wortende.
+        if (e.type !== "pointercancel" && gap >= MIN_DIST / zoomRef.current && gap < 3 / zoomRef.current) stroke.pts.push({ x: d.x, y: ly, p: last.p });
         // … und den fertigen Strich nachglätten (Start, Ende und Ecken bleiben erhalten)
         // Dieselbe Glättung wie in der Live-Anzeige (draw) → der Strich springt beim Absetzen nicht
         if (inkSmoothingRef.current > 0) stroke = { ...stroke, pts: inkFinish(stroke.pts) };
@@ -2573,6 +2577,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   /* ───── Seitenoptionen-Fenster (⋯ an jeder Seite in der Seitenansicht): verschieben, duplizieren, entfernen ───── */
   const [pageDlg, setPageDlg] = useState<{ id: string; confirm: boolean } | null>(null);
   const [pagesMenu, setPagesMenu] = useState(false);
+  // Seitenaktionen-Menü schwebt fest über allem: in der schmalen, scrollbaren Seitenliste wurde es sonst abgeschnitten („SEIT…“)
+  const [pagesMenuAt, setPagesMenuAt] = useState<{ top: number; left: number } | null>(null);
   const duplicateBlock = (blockId: string) => {
     const bs = blocksRef.current, i = bs.findIndex((x) => x.id === blockId), b = bs[i];
     if (!b || i === bs.length - 1) return;
@@ -3946,10 +3952,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           <aside className={"notiz-page-sidebar shrink-0 overflow-auto bg-white border-r border-slate-200 p-2" + (pagesDragging ? " is-resizing" : "")} style={{ width: pagesWidth }} aria-label="Seiten" onContextMenu={(e) => e.preventDefault() /* kein Browser-Menü („Zurück“, „Drucken“ …) in der Seitenliste */}>
             <div className="notiz-page-sidebar__head"><div className="notiz-page-sidebar__title"><strong>Seiten</strong>
               {canEdit && <span className="xnts-ctx__slotwrap">
-                <button type="button" className="notiz-page-sidebar__menu" aria-haspopup="menu" aria-expanded={pagesMenu} onClick={() => setPagesMenu((v) => !v)} title="Seitenaktionen" aria-label="Seitenaktionen">
+                <button type="button" className="notiz-page-sidebar__menu" aria-haspopup="menu" aria-expanded={pagesMenu} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(), w = 260; setPagesMenuAt({ top: r.bottom + 8, left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) }); setPagesMenu((v) => !v); }} title="Seitenaktionen" aria-label="Seitenaktionen">
                   <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
                 </button>
-                {pagesMenu && <div className="xnts-pop xnts-pop--pages xnts-pop--menu" role="menu" aria-label="Seitenaktionen">
+                {pagesMenu && <div className="xnts-pop xnts-pop--pages xnts-pop--menu" role="menu" aria-label="Seitenaktionen" style={pagesMenuAt ? { position: "fixed", top: pagesMenuAt.top, left: pagesMenuAt.left, right: "auto", transform: "none", zIndex: 60 } : undefined}>
                   <strong>Seiten</strong>
                   <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setPagesMenu(false); const last = blocksRef.current[blocksRef.current.length - 1]; if (last) { setBlocks((list) => list.map((x) => (x.id === last.id ? { ...x, height: x.height + A4_H } : x))); scRef.current?.scrollTo({ top: (tops[last.id] + last.height) * zoom - 40, behavior: "smooth" }); flash("Neue Seite am Ende angefügt"); } }}><b>＋ Neue Seite</b><small>am Ende</small></button>
                   <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setPagesMenu(false); setCtxOpen(true); setTool("space"); }}><b>⇕ Mehr Platz einfügen</b><small>tippen &amp; ziehen</small></button>

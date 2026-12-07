@@ -76,7 +76,7 @@ const smoothingAlpha = (cutoffHz: number, dt: number) => 1 / (1 + 1 / (2 * Math.
  * `pxPerUnit` = Bildschirm-Pixel je Dokumenteinheit (Zoom) – die Geschwindigkeit wird in Bildschirm-px/s gemessen,
  * damit sich der Filter bei jedem Zoom gleich anfühlt. Verändert `f` und liefert den geglätteten Punkt.
  */
-export const filterInk = (f: InkFilter, x: number, y: number, timeMs: number, strength: number, pxPerUnit = 1): { x: number; y: number } => {
+export const filterInk = (f: InkFilter, x: number, y: number, timeMs: number, strength: number, pxPerUnit = 1, responsive = false): { x: number; y: number } => {
   const s = clamp(strength, 0, 1);
   if (!f.ready || s === 0) { f.x = x; f.y = y; f.dx = 0; f.dy = 0; f.t = timeMs; f.ready = true; return { x, y }; }
   let dt = (timeMs - f.t) / 1000;
@@ -88,7 +88,9 @@ export const filterInk = (f: InkFilter, x: number, y: number, timeMs: number, st
   f.dy += aD * ((y - f.y) / dt - f.dy);
   const speed = Math.hypot(f.dx, f.dy) * pxPerUnit;
   // Grenzfrequenz steigt mit der Geschwindigkeit: ruhig bei langsamen Zügen, direkt bei schneller Schrift
-  const minCutoff = 2 - 0.8 * s, beta = 0.02 - 0.016 * s; // Standard (0,5): 1,6 Hz + 0,012 je px/s
+  // responsive (Handschrift): nur das Mikro-Zittern weg, Verzug ≤ ≈ 1–2 px auch bei schneller Schrift – die eigentliche
+  // Beruhigung macht danach beautifyInk über die Strichlänge (räumlich, ohne Zeitverzug). Sonst: kräftiger, aber träger.
+  const minCutoff = responsive ? 5 - 2.5 * s : 2 - 0.8 * s, beta = responsive ? 0.08 : 0.02 - 0.016 * s; // Standard (0,5): 1,6 Hz + 0,012 je px/s
   const a = smoothingAlpha(minCutoff + beta * speed, dt);
   f.x += a * (x - f.x);
   f.y += a * (y - f.y);
@@ -189,6 +191,166 @@ export const trimHoldTail = <T extends { x: number; y: number }>(pts: T[], radiu
   let i = pts.length - 2;
   while (i > 0 && Math.hypot(pts[i].x - last.x, pts[i].y - last.y) <= radius) i--;
   return i === pts.length - 2 ? pts : [...pts.slice(0, i + 1), last];
+};
+
+/**
+ * Haken beim Aufsetzen und Abheben des Stifts entfernen (Apple Pencil: der Stift rutscht beim Aufsetzen/Abheben 1–4 px
+ * in eine andere Richtung – das sind die „komischen kleinen Haken“ an Buchstaben). Abgeschnitten wird nur ein sehr kurzes
+ * Endstück (≤ 4,5 Bildschirm-px und ≤ 12 % des Strichs), das scharf (> 80°) von der weiteren Zugrichtung abknickt.
+ * Punkte, Kommas und kurze Striche bleiben unangetastet. `scale` = 1 / Zoom.
+ */
+export const trimPenHooks = <T extends { x: number; y: number }>(pts: T[], scale = 1, start = true, end = true): T[] => {
+  const n = pts.length;
+  if (n < 5) return pts;
+  const L = new Float64Array(n);
+  for (let i = 1; i < n; i++) L[i] = L[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+  const total = L[n - 1];
+  if (total < 14 * scale) return pts;
+  const maxHook = Math.min(4.5 * scale, total * 0.12), reach = Math.min(9 * scale, total * 0.3), cosLimit = Math.cos((80 * Math.PI) / 180);
+  const turnCos = (a: T, b: T, c: T) => {
+    const ax = b.x - a.x, ay = b.y - a.y, bx = c.x - b.x, by = c.y - b.y, la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+    return la > 0.3 * scale && lb > 0 ? (ax * bx + ay * by) / (la * lb) : 1;
+  };
+  // Ein Haken knickt AUF ENGSTEM RAUM (±1,5 px > 55°); ein enger Bogen (Schlaufe, kleines o) dreht gleichmäßig und bleibt.
+  const sharpAt = (i: number) => {
+    let j = i; while (j > 0 && L[i] - L[j] < 1.5 * scale) j--;
+    let k = i; while (k < n - 1 && L[k] - L[i] < 1.5 * scale) k++;
+    return j < i && k > i && turnCos(pts[j], pts[i], pts[k]) < Math.cos((55 * Math.PI) / 180);
+  };
+  const sharpNear = (i: number) => { for (let k = Math.max(1, i - 2); k <= Math.min(n - 2, i + 2); k++) if (sharpAt(k)) return true; return false; };
+  let from = 0, to = n - 1;
+  if (start) {
+    for (let i = 1; i < n - 2 && L[i] <= maxHook; i++) {
+      let k = i + 1; while (k < n - 1 && L[k] - L[i] < reach) k++;
+      const c = turnCos(pts[0], pts[i], pts[k]);
+      if (c < cosLimit && sharpNear(i)) from = i; // weitester Punkt, der noch scharf abknickt = Knickstelle des Hakens
+    }
+  }
+  if (end) {
+    for (let i = n - 2; i > from + 1 && total - L[i] <= maxHook; i--) {
+      let k = i - 1; while (k > from && L[i] - L[k] < reach) k--;
+      const c = turnCos(pts[k], pts[i], pts[n - 1]);
+      if (c < cosLimit && sharpNear(i)) to = i;
+    }
+  }
+  return from === 0 && to === n - 1 ? pts : pts.slice(from, to + 1);
+};
+
+/** Gleichmäßig nach Strichlänge neu abtasten (Abstand `step`); Punkte mit fixed[i] = 1 (Ecken, Enden) bleiben exakt erhalten. */
+const resampleFixed = (pts: InkPoint[], fixed: Uint8Array, step: number): { pts: InkPoint[]; fixed: Uint8Array } => {
+  const out: InkPoint[] = [pts[0]], fx: number[] = [1];
+  let a = 0;
+  for (let b = 1; b < pts.length; b++) {
+    if (!fixed[b] && b !== pts.length - 1) continue;
+    // Abschnitt a…b gleichmäßig unterteilen
+    let len = 0; for (let i = a + 1; i <= b; i++) len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    // fester Abstand ab dem Abschnittsanfang (nicht auf die Länge verteilt): so bleiben schon gezeichnete Punkte
+    // stehen, während der Strich live weiterwächst – nur das letzte Stück vor dem nächsten festen Punkt ist kürzer
+    const k = Math.max(1, Math.ceil(len / step - 0.35)), d = step;
+    let i = a, acc = 0;
+    for (let s = 1; s < k; s++) {
+      const target = s * d;
+      while (i < b) { const seg = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y); if (acc + seg >= target) break; acc += seg; i++; }
+      if (i >= b) break;
+      const seg = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y), t = seg > 0 ? (target - acc) / seg : 0;
+      out.push({ x: pts[i].x + (pts[i + 1].x - pts[i].x) * t, y: pts[i].y + (pts[i + 1].y - pts[i].y) * t, p: pts[i].p + (pts[i + 1].p - pts[i].p) * t });
+      fx.push(0);
+    }
+    out.push(pts[b]); fx.push(1);
+    a = b;
+  }
+  return { pts: out, fixed: Uint8Array.from(fx) };
+};
+
+export type BeautifyOptions = { trimStart?: boolean; trimEnd?: boolean };
+/**
+ * Handschrift verschönern wie GoodNotes – ruhig „wie auf Schienen“, ohne die Buchstabenform zu verändern:
+ * 1. Haken beim Aufsetzen/Abheben entfernen (trimPenHooks).
+ * 2. Gleichmäßig nach Strichlänge neu abtasten: schnelle und langsame Schrift werden gleich behandelt (früher wurden
+ *    schnelle, weit auseinanderliegende Punkte – also gerade lange Striche – fast gar nicht geglättet).
+ * 3. Gauß-Glättung, deren Reichweite sich der Form anpasst: in engen Bögen (Buchstaben, Schlaufen) klein, auf geraden
+ *    oder flach gebogenen Abschnitten (lange Striche, Unterstreichungen, Bögen) groß → keine Wellen mehr in langen Linien.
+ * 4. Echte Ecken (Knick > 62°) und die Strichenden bleiben exakt stehen; der Druck wird mitgeglättet (ruhige Breite).
+ * Jeder Ausgabepunkt hängt nur von seiner Umgebung ab → der live angezeigte Strich wächst stabil und springt beim Absetzen nicht.
+ * `strength` 0 = aus … 1 = kräftig, `scale` = 1 / Zoom (Bildschirm-px → Dokumenteinheiten).
+ */
+export const beautifyInk = (input: InkPoint[], strength: number, scale = 1, options: BeautifyOptions = {}): InkPoint[] => {
+  const s = clamp(strength, 0, 1);
+  if (s === 0 || input.length < 4) return input;
+  const pts = trimPenHooks(input, scale, options.trimStart ?? true, options.trimEnd ?? true);
+  if (pts.length < 4) return pts;
+  const corner = findCorners(pts, 6 * scale);
+  corner[0] = corner[pts.length - 1] = 1;
+  const r = resampleFixed(pts, corner, 1.1 * scale), P = r.pts, F = r.fixed, n = P.length;
+  if (n < 4) return P;
+  const L = new Float64Array(n);
+  for (let i = 1; i < n; i++) L[i] = L[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y);
+  /** Gauß-Mittel über Strichlänge (Reichweite sig[i] je Punkt) von Spalte `get`; das Fenster schrumpft zu festen Punkten hin. */
+  const gauss = (sigAt: (i: number) => number, get: (j: number) => number, keepFixed = true): Float64Array => {
+    const res = new Float64Array(n);
+    let segStart = 0, segEnd = 0;
+    for (let i = 0; i < n; i++) {
+      if (F[i]) { segStart = i; if (keepFixed) { res[i] = get(i); continue; } }
+      if (segEnd <= i) { segEnd = i + 1; while (segEnd < n - 1 && !F[segEnd]) segEnd++; }
+      const sig = sigAt(i), inv = 1 / (2 * sig * sig);
+      const rad = keepFixed ? Math.min(2.5 * sig, L[i] - L[segStart], L[Math.min(segEnd, n - 1)] - L[i]) : 2.5 * sig;
+      let sv = 0, sw = 0;
+      for (let j = i; j >= 0 && L[i] - L[j] <= rad; j--) { const d = L[i] - L[j], w = Math.exp(-d * d * inv); sv += get(j) * w; sw += w; if (keepFixed && j === segStart) break; }
+      for (let j = i + 1; j < n && L[j] - L[i] <= rad; j++) { const d = L[j] - L[i], w = Math.exp(-d * d * inv); sv += get(j) * w; sw += w; if (keepFixed && j === segEnd) break; }
+      res[i] = sw ? sv / sw : get(i);
+    }
+    return res;
+  };
+  // Zwei Reichweiten: fein (bewahrt jede Buchstabenform) und weit (beruhigt lange Striche). Wo die weite Glättung nur
+  // Zittern/Wackeln entfernt, wird sie übernommen; wo sie die Form verändern würde (Bögen, Schlaufen, kleine Buchstaben),
+  // bleibt die feine. So werden lange Linien ruhig, ohne dass Schrift gestaucht wird.
+  const sigFine = (0.7 + 1.5 * s) * scale, sigWide = (2.5 + 4 * s) * scale;
+  const X = (j: number) => P[j].x, Y = (j: number) => P[j].y;
+  const ax = gauss(() => sigFine, X), ay = gauss(() => sigFine, Y);
+  const bx = gauss(() => sigWide, X), by = gauss(() => sigWide, Y);
+  // Unterschied weit − fein: bei Wackeln pendelt er von Seite zu Seite (im Mittel ≈ 0), in einem echten Bogen zeigt er
+  // beständig nach innen. Darum wird er über ±6 px gemittelt: bleibt ein deutlicher Rest, ist es Form und keine Unruhe.
+  const ox = gauss(() => 3.5 * scale, (j) => bx[j] - ax[j], false), oy = gauss(() => 3.5 * scale, (j) => by[j] - ay[j], false);
+  const lo = 0.25 * scale, hi = 0.55 * scale, cap = 2.5 * scale;
+  const t0 = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const bias = Math.hypot(ox[i], oy[i]), raw = Math.hypot(bx[i] - ax[i], by[i] - ay[i]);
+    t0[i] = raw > cap ? 0 : clamp((hi - bias) / (hi - lo), 0, 1);
+  }
+  // Erst „ausdünnen“ (Minimum über ±5 px: in der Nähe eines Bogens nie weit glätten), dann weich überblenden – keine Stufe im Strich
+  const te = new Float64Array(n), er = 5 * scale;
+  for (let i = 0, j = 0; i < n; i++) {
+    while (L[i] - L[j] > er) j++;
+    let m = 1; for (let k = j; k < n && L[k] - L[i] <= er; k++) if (t0[k] < m) m = t0[k];
+    te[i] = m;
+  }
+  const t = gauss(() => 2.5 * scale, (j) => te[j], false);
+  const pr = gauss(() => 4 * scale, (j) => P[j].p, false); // Druck ruhig → gleichmäßige Breite
+  const out: InkPoint[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    if (F[i]) { out[i] = { x: P[i].x, y: P[i].y, p: pr[i] }; continue; }
+    const k = Math.min(t[i], te[i] + 0.25);
+    out[i] = { x: ax[i] + (bx[i] - ax[i]) * k, y: ay[i] + (by[i] - ay[i]) * k, p: pr[i] };
+  }
+  return out;
+};
+
+/**
+ * Umriss eines Strichs mit gleitender Breite (für EINE gefüllte Fläche statt vieler einzelner Segmente mit runden Kappen –
+ * die überlappenden Kappen ergaben Knubbel und Wackeln). Liefert linke und rechte Randpunkte (x, y abwechselnd).
+ */
+export const inkOutline = (pts: { x: number; y: number }[], widths: ArrayLike<number>): { left: Float64Array; right: Float64Array } => {
+  const n = pts.length, left = new Float64Array(n * 2), right = new Float64Array(n * 2);
+  let nx = 0, ny = -1;
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+    const tx = b.x - a.x, ty = b.y - a.y, l = Math.hypot(tx, ty);
+    if (l > 1e-9) { nx = -ty / l; ny = tx / l; }
+    const h = widths[i] / 2;
+    left[i * 2] = pts[i].x + nx * h; left[i * 2 + 1] = pts[i].y + ny * h;
+    right[i * 2] = pts[i].x - nx * h; right[i * 2 + 1] = pts[i].y - ny * h;
+  }
+  return { left, right };
 };
 
 /** Douglas-Peucker: liefert die INDIZES der Stützpunkte, die innerhalb der Toleranz die Form beschreiben. */

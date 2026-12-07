@@ -66,10 +66,10 @@ test("Buchstaben mit Zacken und Wellenlinien bleiben stehen", () => {
   assert.equal(scribbleInfo(sample((t) => ({ x: 10 + t * 150, y: 30 + 8 * Math.sin(t * Math.PI * 10) }), 500)), null, "Wellenlinie");
 });
 
-/* Dezember 2026: weniger kritzeln – drei dichte Züge oder vier bis fünf Züge über ein hohes Wort reichen */
-test("drei dichte Züge und hohe Wörter löschen", () => {
-  assert.ok(scribbleInfo(quick(3, 60, 10)), "3 dichte Züge");
-  assert.ok(scribbleInfo(quick(3, 40, 5)), "3 Züge über einem kurzen Wort");
+/* Dezember 2026 (v2): weniger empfindlich – erst ab vier Zügen; drei Züge sind meist ein nachgezogener Buchstabe */
+test("drei Züge löschen nicht mehr, vier bis fünf über hohe Wörter schon", () => {
+  assert.equal(scribbleInfo(quick(3, 60, 10)), null, "3 dichte Züge");
+  assert.equal(scribbleInfo(quick(3, 40, 5)), null, "3 Züge über einem kurzen Wort");
   assert.ok(scribbleInfo(quick(4, 60, 30)), "4 Züge über einem hohen Wort");
   assert.ok(scribbleInfo(quick(4, 100, 40)), "4 Züge über einem langen, hohen Wort");
   assert.ok(scribbleInfo(quick(5, 60, 35)), "5 Züge über zwei Zeilen");
@@ -98,10 +98,10 @@ test("nachgezogene Buchstaben löschen den Nachbarbuchstaben nicht", () => {
   const neighbour = sample((t) => ({ x: 24 + 15 * Math.sin(t * Math.PI), y: 12 + t * 28 }), 80);
   const info = scribbleInfo(n);
   assert.ok(!info || !scribbleCovers(n, info, neighbour, 6), "Nachbarbuchstabe bleibt");
-  // echtes kurzes Kritzel (drei dichte Züge) über einem Wort löscht weiterhin
-  const scratch = quick(3, 60, 10), word = sample((t) => ({ x: 55 + t * 50, y: 54 + 3 * Math.sin(t * 12) }), 60);
+  // echtes kurzes Kritzel (fünf dichte Züge) über einem Wort löscht weiterhin
+  const scratch = quick(5, 60, 10), word = sample((t) => ({ x: 55 + t * 50, y: 54 + 3 * Math.sin(t * 12) }), 60);
   const si = scribbleInfo(scratch)!;
-  assert.ok(si && scribbleCovers(scratch, si, word, 6), "3 Züge über einem Wort");
+  assert.ok(si && scribbleCovers(scratch, si, word, 6), "5 Züge über einem Wort");
 });
 test("schmal nachgezogene Buchstaben (d, h, n, r) sind keine Kritzel", () => {
   const poly = (P: number[][]) => { const out: P[] = []; for (let i = 1; i < P.length; i++) { const [a, b] = [P[i - 1], P[i]], n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.3); for (let k = 0; k < n; k++) out.push({ x: a[0] + ((b[0] - a[0]) * k) / n + (rnd() - 0.5) * 0.6, y: a[1] + ((b[1] - a[1]) * k) / n + (rnd() - 0.5) * 0.6 }); } return out; };
@@ -109,5 +109,24 @@ test("schmal nachgezogene Buchstaben (d, h, n, r) sind keine Kritzel", () => {
   assert.equal(scribbleInfo(poly([[0, 30], [0, 5], [0.6, 30], [1, 12], [5, 5], [9, 8], [10, 30]])), null, "n");
   assert.equal(scribbleInfo(poly([[10, 0], [10, 30], [10.5, 2], [10.5, 30], [12, 28]])), null, "d-Stamm");
   assert.equal(scribbleInfo(poly([[0, 30], [0, 0], [0.6, 30], [1, 15], [6, 10], [10, 15], [10, 30]])), null, "h");
-  assert.ok(scribbleInfo(quick(3, 60, 6)), "drei dichte Züge bleiben ein Kritzel");
+  assert.equal(scribbleInfo(quick(3, 60, 6)), null, "drei Züge sind (noch) kein Kritzel");
+  assert.ok(scribbleInfo(quick(5, 60, 6)), "fünf dichte Züge sind ein Kritzel");
+});
+
+/* Dezember 2026: beim Schreiben von d und b verschwanden mehrere Buchstaben. Ganze Buchstaben mit Bauch und nachgezogenem
+   Stamm, auch schnell und zittrig geschrieben, sind keine Kritzel – und löschen ihre Nachbarn nicht. */
+test("d und b (Bauch + nachgezogener Stamm) sind keine Kritzel und löschen keine Nachbarn", () => {
+  const letter = (bowlFirst: boolean, x0: number, seedShift: number) => {
+    seed = 31 + seedShift;
+    const bowl = sample((t) => { const a = Math.PI * 0.1 + t * Math.PI * 2; return { x: x0 + 8 - 8 * Math.cos(a), y: 30 - 8 * Math.sin(a) * (bowlFirst ? 1 : -1) }; }, 70);
+    const stemX = bowlFirst ? x0 + 16 : x0;
+    const up = sample((t) => ({ x: stemX, y: 36 - t * 34 }), 50), down = sample((t) => ({ x: stemX + 0.6, y: 2 + t * 36 }), 50);
+    return jitter(bowlFirst ? [...bowl, ...up, ...down] : [...up, ...down, ...bowl.map((p) => ({ x: p.x + 0.5, y: p.y }))], 0.7);
+  };
+  const neighbours = [sample((t) => ({ x: -14 + 10 * Math.sin(t * Math.PI), y: 22 + t * 16 }), 60), sample((t) => ({ x: 20 + t * 14, y: 30 + 5 * Math.sin(t * 9) }), 60)];
+  for (const [name, pts] of [["d", letter(true, 0, 0)], ["b", letter(false, 0, 1)], ["d schnell", letter(true, 0, 2).filter((_, i) => i % 3 === 0)], ["dd", [...letter(true, 0, 3), ...letter(true, 20, 4)]]] as [string, P[]][]) {
+    const info = scribbleInfo(pts);
+    assert.ok(!info || neighbours.every((n) => !scribbleCovers(pts, info, n, 6)), name);
+    assert.equal(info, null, name + " gilt nicht als Kritzel");
+  }
 });

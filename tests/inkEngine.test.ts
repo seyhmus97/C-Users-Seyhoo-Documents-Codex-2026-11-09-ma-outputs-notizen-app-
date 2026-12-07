@@ -2,7 +2,7 @@
 // Ausführen: pnpm test
 import test from "node:test";
 import assert from "node:assert/strict";
-import { adjustPressure, createInkFilter, filterInk, fountainTaper, inkWidth, pencilLook, recognizePolyline, smoothInk, smoothStroke, stabilize, trimHoldTail, type InkPoint } from "../src/inkEngine.ts";
+import { adjustPressure, beautifyInk, createInkFilter, inkOutline, trimPenHooks, filterInk, fountainTaper, inkWidth, pencilLook, recognizePolyline, smoothInk, smoothStroke, stabilize, trimHoldTail, type InkPoint } from "../src/inkEngine.ts";
 
 /** Kleiner, wiederholbarer Zufallsgenerator – gleiche Eingabe bei jedem Lauf. */
 const rng = (seed: number) => () => ((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5;
@@ -402,4 +402,46 @@ test("Handschrift-Glättung: langsame Schrift (1 px Punktabstand) bleibt exakt w
   const raw = sampleCursive(1), now = writeInk(raw), before = writeInk(raw, true);
   assert.equal(now.live.length, before.live.length);
   now.done.forEach((q, i) => assert.ok(Math.hypot(q.x - before.done[i].x, q.y - before.done[i].y) < 1e-9, `Punkt ${i} verschoben`));
+});
+
+/* Dezember 2026: Handschrift wie GoodNotes – Haken weg, lange Striche ruhig, Buchstaben unverändert, live stabil */
+const rmsY = (ps: { x: number; y: number }[], y0: number, x0: number, x1: number) => { const m = ps.filter((p) => p.x > x0 && p.x < x1); return Math.sqrt(m.reduce((a, p) => a + (p.y - y0) ** 2, 0) / m.length); };
+test("trimPenHooks: Aufsetz- und Abhebehaken werden abgeschnitten, Bögen und kurze Striche bleiben", () => {
+  const hook = [pt(0, 3), pt(0, 2), pt(0, 1), pt(0.3, 0), ...Array.from({ length: 30 }, (_, i) => pt((i + 1) * 2, 0)), pt(60.3, -1), pt(60.3, -2.5)];
+  const t = trimPenHooks(hook, 1);
+  assert.equal(t[0].y, 0, "Anfangshaken weg");
+  assert.equal(t[t.length - 1].y, 0, "Endhaken weg");
+  const loop = Array.from({ length: 41 }, (_, i) => { const a = (i / 40) * Math.PI * 2; return pt(50 + i * 0.8 + 6 * Math.cos(a), 50 + 6 * Math.sin(a)); });
+  assert.equal(trimPenHooks(loop, 1), loop, "enge Schlaufe ist kein Haken");
+  const comma = [pt(0, 0), pt(0.5, 1), pt(1, 2), pt(1, 3), pt(0.4, 4), pt(0, 4.6)];
+  assert.equal(trimPenHooks(comma, 1), comma, "Komma bleibt");
+});
+test("beautifyInk: Wackeln in langen Strichen wird deutlich ruhiger – auch bei schneller Schrift (weit liegende Punkte)", () => {
+  const r = rng(5);
+  for (const [period, step] of [[16, 6], [24, 8], [12, 1]]) {
+    const line: InkPoint[] = []; for (let x = 0; x <= 400; x += step) line.push(pt(x, 100 + Math.sin((x / period) * 2 * Math.PI) * 1.2 + r() * 0.8));
+    const before = rmsY(line, 100, 30, 370), after = rmsY(beautifyInk(line, 0.7, 1), 100, 30, 370);
+    assert.ok(after < before * 0.5, `Periode ${period}px, Punktabstand ${step}px: ${before.toFixed(2)} → ${after.toFixed(2)}`);
+  }
+});
+test("beautifyInk: Schlaufen, Ecken und Enden bleiben erhalten", () => {
+  const loop = Array.from({ length: 41 }, (_, i) => { const a = (i / 40) * Math.PI * 2; return pt(50 + i * 0.8 + 6 * Math.cos(a), 50 + 6 * Math.sin(a)); });
+  const b = beautifyInk(loop, 0.7, 1);
+  let worst = 0;
+  for (const p of b) { let m = Infinity; for (let k = 0; k <= 2000; k++) { const a = (k / 2000) * Math.PI * 2; m = Math.min(m, Math.hypot(p.x - (50 + (k / 2000) * 32 + 6 * Math.cos(a)), p.y - (50 + 6 * Math.sin(a)))); } worst = Math.max(worst, m); }
+  assert.ok(worst < 0.7, `Schlaufe r = 6 px weicht ${worst.toFixed(2)} px ab`);
+  assert.deepEqual([b[0].x, b[0].y], [loop[0].x, loop[0].y], "Start bleibt");
+  const L = walk([[0, 0], [40, 0], [40, 40]], 2, 0.4, 3), bl = beautifyInk(L, 1, 1);
+  assert.ok(bl.some((p) => Math.hypot(p.x - 40, p.y) < 0.6), "Ecke bleibt scharf");
+});
+test("beautifyInk: der live wachsende Strich verändert schon gezeichnete Teile nicht (nichts wackelt beim Schreiben)", () => {
+  const r = rng(9), w: InkPoint[] = [];
+  for (let i = 0; i < 300; i++) w.push(pt(i * 1.3, 40 + 12 * Math.sin(i * 0.08) + r()));
+  const full = beautifyInk(w, 0.7, 1, { trimEnd: false }), pre = beautifyInk(w.slice(0, 200), 0.7, 1, { trimEnd: false });
+  let shift = 0; for (let i = 0; i < pre.length - 30; i++) shift = Math.max(shift, Math.hypot(pre[i].x - full[i].x, pre[i].y - full[i].y));
+  assert.ok(shift < 0.01, `Verschiebung ${shift}`);
+});
+test("inkOutline: Ränder liegen im halben Abstand der Breite beidseits der Mittellinie", () => {
+  const o = inkOutline([pt(0, 0), pt(10, 0), pt(20, 0)], [2, 4, 2]);
+  assert.deepEqual([o.left[2], o.left[3], o.right[2], o.right[3]], [10, 2, 10, -2]);
 });

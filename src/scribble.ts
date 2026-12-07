@@ -83,12 +83,13 @@ export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
   for (let i = 1; i < rs.length; i++) { const dx = rs[i].x - rs[i - 1].x, dy = rs[i].y - rs[i - 1].y, l = Math.hypot(dx, dy); if (l > 0) { along += Math.abs((dx * Math.cos(ang) + dy * Math.sin(ang)) / l); segs++; } }
   const aligned = segs > 0 && along / segs >= 0.75;
   const maxSpacing = (!aligned ? (sharp >= 3 ? 7.5 : 0) : sharp <= 2 ? 4.5 : sharp <= 5 ? 14 : 7.5) * unit;
-  // Nur drei Züge: jeder Zug muss fast die ganze Breite hin und her laufen (echtes Hin-und-her). Ein nachgezogener
-  // Buchstabe (n, r, d, e …) hat einen kurzen oder abbiegenden Zug und bleibt so ein normaler Strich.
-  // Außerdem laufen sie wie das Wort, das sie löschen, eher waagerecht – nachgezogene Buchstabenstämme stehen senkrecht.
+  // Dezember 2026 (weniger empfindlich): erst ab VIER Zügen (drei Umkehrpunkte) – beim normalen Schreiben eines d, b, h, n
+  // oder r entsteht durch den nachgezogenen Stamm höchstens ein bis zwei Umkehrungen, das löschte vorher Nachbarbuchstaben.
+  // Jeder innere Zug muss fast die ganze Breite hin und her laufen (echtes Hin-und-her), Anfangs- und Endzug mindestens ein Drittel.
+  // Wenige, senkrecht stehende Züge sind nachgezogene Buchstabenstämme und zählen nicht.
   let fullLegs = true;
-  if (sharp <= 2 && Math.abs(Math.sin(ang)) > Math.sin((35 * Math.PI) / 180)) fullLegs = false;
-  else if (sharp <= 2) {
+  if (sharp <= 4 && Math.abs(Math.sin(ang)) > Math.sin((55 * Math.PI) / 180)) fullLegs = false;
+  else {
     const cx = Math.cos(ang), cy = Math.sin(ang), proj = (p: P) => p.x * cx + p.y * cy;
     let e0 = Infinity, e1 = -Infinity;
     for (const p of rs) { const v = proj(p); if (v < e0) e0 = v; if (v > e1) e1 = v; }
@@ -96,20 +97,42 @@ export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
     for (let k = 1; k < bounds.length && fullLegs; k++) {
       let l0 = Infinity, l1 = -Infinity;
       for (let i = bounds[k - 1]; i <= bounds[k]; i++) { const v = proj(rs[i]); if (v < l0) l0 = v; if (v > l1) l1 = v; }
-      if (l1 - l0 < 0.7 * (e1 - e0)) fullLegs = false;
+      const outer = k === 1 || k === bounds.length - 1;
+      if (l1 - l0 < (outer ? 0.3 : 0.65) * (e1 - e0)) fullLegs = false;
     }
   }
-  const zigzag = length / diag > 2.6 && sharp >= 2 && alternating >= 1 && spacing <= maxSpacing && fullLegs;
-  // Knäuel: kreist mehrfach (Gesamtdrehung ≥ drei volle Umdrehungen). Ein schmal nachgezogener Buchstabe (d, h, n, r)
-  // übermalt sich auch, dreht sich aber kaum – er wurde früher als Knäuel gelesen und löschte Nachbarschrift.
-  let turning = 0;
+  // Umkehrungen zusätzlich über die Lage entlang der Hauptrichtung zählen (Hysterese: über die halbe Breite hin und her) –
+  // robust, wenn eine flache, zittrige Umkehr beim Winkeltest durchrutscht.
+  let projRev = 0;
+  {
+    const cx = Math.cos(ang), cy = Math.sin(ang);
+    let e0 = Infinity, e1 = -Infinity;
+    for (const p of rs) { const v = p.x * cx + p.y * cy; if (v < e0) e0 = v; if (v > e1) e1 = v; }
+    const hyst = 0.55 * (e1 - e0);
+    // dir: +1 = läuft vorwärts (Maximum verfolgen), −1 = rückwärts (Minimum); 0 = Richtung noch offen
+    let dir = 0, hi = rs[0].x * cx + rs[0].y * cy, lo = hi;
+    for (const p of rs) {
+      const v = p.x * cx + p.y * cy;
+      if (v > hi) hi = v; if (v < lo) lo = v;
+      if (dir === 0) { if (v > lo + hyst) { dir = 1; hi = v; } else if (v < hi - hyst) { dir = -1; lo = v; } continue; }
+      if (dir > 0 && v < hi - hyst) { projRev++; dir = -1; lo = v; }
+      else if (dir < 0 && v > lo + hyst) { projRev++; dir = 1; hi = v; }
+    }
+  }
+  const legsOk = sharp >= 3 || (projRev >= 3 && sharp >= 2);
+  const zigzag = length / diag > 3 && legsOk && alternating >= 1 && spacing <= (sharp < 3 ? maxSpacing * 2 : maxSpacing) && fullLegs;
+  // Knäuel: kreist mehrfach IN DIESELBE RICHTUNG (Netto-Drehung ≥ 2,5 Umdrehungen) und übermalt sich dicht.
+  // Schreibschrift (eee, lll) dreht zwar auch, wandert aber weiter und übermalt kaum. Wildes Kritzeln ohne Kreise zählt
+  // erst mit vielen (≥ 6) Umkehrpunkten auf engem Raum.
+  let turning = 0, signed = 0;
   for (let i = 2; i < rs.length; i++) {
     const a1 = Math.atan2(rs[i - 1].y - rs[i - 2].y, rs[i - 1].x - rs[i - 2].x), a2 = Math.atan2(rs[i].y - rs[i - 1].y, rs[i].x - rs[i - 1].x);
     let d = a2 - a1; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
-    turning += Math.abs(d);
+    turning += Math.abs(d); signed += d;
   }
-  const knot = overdraw >= 1.9 && fill >= 0.22 && length / diag >= 4 && (turning >= 6 * Math.PI || sharp >= 3 || (sharp >= 2 && fullLegs));
-  return zigzag || knot ? { bounds: { x0, y0, x1, y1 }, overdraw, fill, zigzag, reversals: sharp, loops: turning >= 6 * Math.PI } : null;
+  const circling = Math.abs(signed) >= 5 * Math.PI && turning >= 6 * Math.PI;
+  const knot = overdraw >= 1.9 && fill >= 0.22 && length / diag >= 4.5 && (circling || sharp >= 6);
+  return zigzag || knot ? { bounds: { x0, y0, x1, y1 }, overdraw, fill, zigzag, reversals: Math.max(sharp, projRev), loops: circling } : null;
 }
 
 const segDist = (p: P, a: P, b: P) => {
@@ -128,8 +151,9 @@ export function scribbleCovers(scratch: P[], info: ScribbleInfo, target: P[], ra
   // Ein nachgezogener Buchstabe (n, r, d, e …) sieht für die Erkennung wie ein kurzes Kritzel aus. Damit er den
   // Nachbarbuchstaben, den er beim Schreiben nur berührt, nicht löscht (Schrift verschwand), muss ein Kritzel sein Ziel
   // wirklich durchstreichen (mehrfach kreuzen) – oder fast vollständig darüberliegen.
-  const short = (info.reversals ?? 3) <= 2 && !info.loops, share = inside / target.length;
-  if (share < (short ? 0.5 : 0.35)) return false; // sonst genügt gut ein Drittel unter dem Kritzel
+  // „Kurz“ = nur vier bis fünf Züge ohne Kreisen: dann muss das Ziel zur Hälfte darunterliegen, sonst genügt gut ein Drittel.
+  const short = (info.reversals ?? 6) <= 4 && !info.loops, share = inside / target.length;
+  if (share < (short ? 0.5 : 0.35)) return false;
   const step = Math.max(1, Math.ceil(scratch.length / 220)), tStep = Math.max(1, Math.ceil(target.length / 120));
   let touched = false;
   for (let j = 0; j < target.length && !touched; j += tStep) {
@@ -137,8 +161,9 @@ export function scribbleCovers(scratch: P[], info: ScribbleInfo, target: P[], ra
     for (let i = step; i < scratch.length; i += step) if (segDist(q, scratch[i - step], scratch[i]) <= radius) { touched = true; break; }
   }
   if (!touched) return false;
-  if (share >= 0.8 && !short) return true; // Ziel liegt (fast) ganz unter dem Kritzel
-  const needed = short ? 3 : info.zigzag ? 2 : 1;
+  // Ein Buchstabe, den das Kritzel nur am Rand streift, bleibt: das Ziel muss mindestens zweimal durchgestrichen werden
+  // (liegt es fast ganz unter dem Kritzel, genügt einmal).
+  const needed = share >= 0.8 ? 1 : short ? 3 : 2;
   let crossings = 0;
   for (let i = step; i < scratch.length; i += step) {
     const a = scratch[i - step], b = scratch[i];
