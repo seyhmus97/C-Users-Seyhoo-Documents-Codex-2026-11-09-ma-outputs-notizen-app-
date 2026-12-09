@@ -7,12 +7,13 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { flushSync } from "react-dom";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import type { RasterIn, RasterOut } from "./pdfRaster.worker";
-import { saveFile } from "./saveFile";
+import { saveFile, shareImages } from "./saveFile";
 import LabBench, { type LabRecord } from "./LabBench";
 import FunctionPlot from "./FunctionPlot";
 import MultiFunctionPlot, { curvesFromText, type CurveFlags } from "./MultiFunctionPlot";
 import PenGlyph, { type PenDesign } from "./PenGlyph";
-import PageSelectDialog, { ImagePlaceDialog, type PageSelectResult, type PageSelectSuggestion } from "./PageSelectDialog";
+import PageSelectDialog, { ImagePlaceDialog, type ImageExportOptions, type PageSelectResult, type PageSelectSuggestion } from "./PageSelectDialog";
+import { buildZip } from "./zipWriter";
 import { classifyFile, convertToPdf, IMAGE_ACCEPT, IMPORT_ACCEPT } from "./officeConvert";
 import { prepareImage } from "./imageImport";
 import { formatPageRange, normalizePageText } from "./pageRange";
@@ -25,6 +26,7 @@ import { adjustPressure, beautifyInk, createInkFilter, filterInk, fountainTaper,
 import { straightenWire, tidyCircuit, type TidyItem } from "./circuitTidy";
 import { recognizeShape, stripEndHooks, type Shape } from "./shapeRecognition";
 import { canMerge, cropOf, mergeBlocks, MIN_PART, partOf, splitBlocks, suggestSplit, type Crop } from "./pageSplit";
+import { haloShadow, inkHalo, type InkMode } from "./inkContrast";
 import { scribbleCovers, scribbleCoversRect, scribbleInfo, shouldAttemptScribbleErase } from "./scribble";
 
 type PdfJsModule = typeof import("pdfjs-dist");
@@ -40,7 +42,7 @@ const loadPdfJs = (): Promise<PdfJsModule> => {
 /* ───────── Typen & Konstanten ───────── */
 /** Textmarker-Deckkraft: Ebene auf hellem Papier (multiply) bzw. dunklem Papier (screen). Ein Wert für Bildschirm und PDF-Export. */
 const HL_OPACITY_LIGHT = 0.38, HL_OPACITY_DARK = 0.4;
-const PAGE_W = 794, MIN_GAP = 16, SPACE_STEP = 200, TAIL_GROW = 1200, MIN_Z = 0.4, MAX_Z = 4;
+const PAGE_W = 794, MIN_GAP = 16, SPACE_STEP = 200, TAIL_GROW = 1200, MIN_Z = 0.25, MAX_Z = 8; // 25–800 %: feine Details beim Zeichnen (PDF-Raster bleibt bei 3× gedeckelt, Tinte bleibt scharf)
 type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "line" | "text" | "tape" | "laser" | "sticky" | "space";
 type TapeMode = "rechteck" | "gerade" | "drehung" | "freihand";
 // Shape, recognizeShape, stripEndHooks: siehe shapeRecognition.ts
@@ -49,11 +51,11 @@ type LineStyle = "solid" | "dashed" | "fineDashed" | "dotted" | "arrow" | "dashe
 type ThemePreference = "system" | "light" | "dark";
 type Pt = { x: number; y: number; p: number };
 // y ist RELATIV zum Block → Notizen wandern mit, wenn davor Platz eingefügt wird
-type Stroke = { id: string; blockId: string; tool: "pen" | "highlighter"; color: string; size: number; pts: Pt[]; raw?: boolean; penKind?: PenKind; lineStyle?: LineStyle; auto?: boolean; fill?: boolean; tape?: TapeMode; st?: number }; // raw: Formen (Ecken) nicht glätten · auto: von der Automatik/„Halten“ begradigt, Winkel NICHT von Hand eingestellt → die Schaltbildhilfe darf ihn ausrichten
+type Stroke = { id: string; blockId: string; tool: "pen" | "highlighter"; color: string; size: number; pts: Pt[]; raw?: boolean; penKind?: PenKind; lineStyle?: LineStyle; auto?: boolean; fill?: boolean; tape?: TapeMode; st?: number; art?: true }; // art: im Zeichnen-Modus entstanden → echte Farbe ohne Sichtbarkeits-Umriss · raw: Formen (Ecken) nicht glätten · auto: von der Automatik/„Halten“ begradigt, Winkel NICHT von Hand eingestellt → die Schaltbildhilfe darf ihn ausrichten
 type PenProfile = { id: string; name: string; kind: PenKind; color: string; size: number; strength?: number }; // strength 0–100 (50 = Standard): Druckstärke, Härte bzw. Deckkraft
 type Block = { id: string; kind: "pdf" | "blank"; height: number; gap: number; docId?: string; pageNum?: number; crop?: Crop }; // crop: nur ein Ausschnitt der PDF-Seite (geteilte Seite)
 // Textfeld: y ist (wie bei Strichen) RELATIV zur Oberkante des Blocks → wandert beim Platz-Einfügen mit
-interface TextField { id: string; blockId: string; text: string; x: number; y: number; width: number; height: number; fontSize: number; color: string; role?: "function"; functionExpression?: string; functionCurves?: CurveFlags[]; plotHidden?: boolean }
+interface TextField { id: string; blockId: string; art?: true; text: string; x: number; y: number; width: number; height: number; fontSize: number; color: string; role?: "function"; functionExpression?: string; functionCurves?: CurveFlags[]; plotHidden?: boolean }
 /** Eingefügtes Bild: frei verschieb-/skalierbar; x/y relativ zum Block wie Striche. Die Bilddaten liegen einmal in IndexedDB („img:“+assetId). */
 type ImageItem = { id: string; blockId: string; assetId: string; x: number; y: number; w: number; h: number; tint?: string }; // tint: Bild einfärben (z. B. kopierter PDF-Ausschnitt)
 /** Notizzettel: verschiebbar, einklappbar, eigene Farbe; x/y relativ zum Block wie Striche */
@@ -714,9 +716,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const [pageDialog, setPageDialog] = useState<null | {
     mode: "import" | "export"; title: string; subtitle?: string; pageCount: number; pageLabel?: (i: number) => string;
     renderThumb: (i: number, cv: HTMLCanvasElement, width: number) => Promise<void>; insertOptions?: { value: string; label: string }[];
-    suggestion?: Promise<PageSelectSuggestion | null>; confirmLabel: (n: number) => string; onConfirm: (r: PageSelectResult) => void; onCancel: () => void;
+    suggestion?: Promise<PageSelectSuggestion | null>; confirmLabel: (n: number) => string; imageOptions?: boolean; onConfirm: (r: PageSelectResult) => void; onCancel: () => void;
   }>(null);
   const [pendingImages, setPendingImages] = useState<File[] | null>(null);
+  // fertig erzeugte Bilder: warten auf den Fingertipp „Teilen“ (WhatsApp, Fotos, AirDrop …)
+  const [shareReady, setShareReady] = useState<null | { files: { blob: Blob; name: string }[]; zipName: string }>(null);
   const textBefore = useRef<Snap>({ strokes: [], blocks: [], texts: [], images: [] });
   const creating = useRef(false);
   const focusId = useRef<string | null>(null);
@@ -798,6 +802,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const [eraserSize, setEraserSize] = useState(() => readJson("xnts-eraser-size", isNum(0.5, 12), 2.5));
   const [lineColor, setLineColor] = useState(() => readJson("xnts-line-color", (v) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v), "#dc2626"));
   const [lineSize, setLineSize] = useState(() => readJson("xnts-line-size", isNum(0.5, 12), 2.5));
+  // Notiz: schlecht sichtbare Tinte bekommt einen Umriss · Zeichnen: echte Farbe ohne Anpassung (Weiß auf Weiß gewollt)
+  const [inkMode, setInkMode] = useState<InkMode>(() => readJson<InkMode>("xnts-ink-mode", (v) => v === "note" || v === "art", "note"));
+  const artFlag = inkMode === "art" ? { art: true as const } : {};
   const [lineToolStyle, setLineToolStyle] = useState<LineStyle>(() => readJson("xnts-line-style", (v) => LINE_STYLES.some((l) => l.id === v), "arrow" as LineStyle));
   const [shapeFill, setShapeFill] = useState(() => readJson("xnts-shape-fill", (v) => typeof v === "boolean", false));
   // Neue Werkzeuge (Vorlage „Startbildschirm, neue Werkzeuge“): Tape, Laser, Notizzettel – Einstellungen bleiben gespeichert
@@ -822,7 +829,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     localStorage.setItem("xnts-focus-color-slots", JSON.stringify(focusSlots)); localStorage.setItem("xnts-eraser-size", JSON.stringify(eraserSize));
     localStorage.setItem("xnts-line-color", JSON.stringify(lineColor)); localStorage.setItem("xnts-line-size", JSON.stringify(lineSize));
     localStorage.setItem("xnts-line-style", JSON.stringify(lineToolStyle)); localStorage.setItem("xnts-shape-fill", JSON.stringify(shapeFill));
-  } catch { /* Einstellungen gelten dann nur für diese Sitzung */ } }, [colorSlots, activeSlot, focusSlots, eraserSize, lineColor, lineSize, lineToolStyle, shapeFill]);
+    localStorage.setItem("xnts-ink-mode", JSON.stringify(inkMode));
+  } catch { /* Einstellungen gelten dann nur für diese Sitzung */ } }, [colorSlots, activeSlot, focusSlots, eraserSize, lineColor, lineSize, lineToolStyle, shapeFill, inkMode]);
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const flash = (text: string) => { setNotice(text); clearTimeout(noticeTimer.current); noticeTimer.current = setTimeout(() => setNotice(""), 3800); };
@@ -1091,24 +1099,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     }
     return blocksRef.current.at(-1)?.kind ?? "blank";
   };
-  const displayInk = (ink: string, paperKind: "pdf" | "blank" | "gap") => {
-    const rgb = /^#[0-9a-f]{6}$/i.test(ink) ? [1, 3, 5].map((i) => parseInt(ink.slice(i, i + 2), 16) / 255) : null;
-    const luma = rgb ? 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] : 0.5;
-    // PDF-Seiten bleiben im Original. Nur die gezeichnete Tinte wird angepasst,
-    // wenn sie sonst auf der weißen PDF-Fläche unsichtbar wäre.
-    if (paperKind === "pdf") return luma > 0.94 ? "#111827" : ink;
-    if (paperKind === "blank" && !paperDark) return luma > 0.94 ? "#1f2937" : ink;
-    if (paperKind === "gap" && !paperDark) return luma > 0.94 ? "#1f2937" : ink;
-    const contrast: Record<string, string> = {
-      "#1f2937": "#f8fafc", "#1e3a8a": "#93c5fd", "#475569": "#cbd5e1", "#2563eb": "#93c5fd",
-      "#dc2626": "#fca5a5", "#16a34a": "#86efac", "#f59e0b": "#fcd34d", "#9333ea": "#d8b4fe",
-      "#0891b2": "#67e8f9", "#facc15": "#fef08a",
-    };
-    const mapped = contrast[ink.toLowerCase()];
-    if (mapped) return mapped;
-    if (rgb && luma < 0.24) return "#f8fafc";
-    return ink;
-  };
+  /** Papierfarbe unter der Tinte (PDF immer weiß, Notizpapier je nach Dunkelmodus). */
+  const paperColor = (paperKind: "pdf" | "blank" | "gap") => (paperKind === "pdf" || !paperDark ? "#ffffff" : "#111827");
+  /** Tinte immer in echter Farbe; Notiz-Striche, die auf dem Papier kaum sichtbar wären, bekommen einen feinen Umriss (nur Anzeige/Export). */
+  const strokeHalo = (s: Pick<Stroke, "color" | "art">, paperKind: "pdf" | "blank" | "gap") => inkHalo(s.color, paperColor(paperKind), s.art ? "art" : "note");
 
   const getScroller = useCallback(() => scRef.current, []);
   const offX = () => Math.max(0, ((scRef.current?.clientWidth ?? 0) - PAGE_W * zoomRef.current) / 2);
@@ -1374,20 +1368,28 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     }
     ctx.restore();
   };
+  /** Strich zeichnen; mit Umriss (Schatten ohne Versatz, zweimal für eine klare Kontur), wenn er sonst unsichtbar wäre. */
+  const paintInk = (ctx: CanvasRenderingContext2D, s: Stroke, ox: number, oy: number, region: "pdf" | "blank" | "gap", taperStart = true, taperEnd = true) => {
+    const halo = strokeHalo(s, region);
+    if (!halo) { paint(ctx, s, ox, oy, s.color, taperStart, taperEnd); return; }
+    const m = ctx.getTransform(), k = Math.hypot(m.a, m.b); // shadowBlur wirkt in Gerätepixeln, unabhängig von Zoom/Skalierung
+    ctx.save(); ctx.shadowColor = halo; ctx.shadowOffsetX = ctx.shadowOffsetY = 0; ctx.shadowBlur = clamp(1.3 * k, 1.5, 7);
+    paint(ctx, s, ox, oy, s.color, taperStart, taperEnd); paint(ctx, s, ox, oy, s.color, taperStart, taperEnd);
+    ctx.restore();
+  };
   const paintAdaptive = (ctx: CanvasRenderingContext2D, s: Stroke, ox = 0, oy = 0) => {
-    // Textmarker behält seine kräftige Farbe (die aufgehellte Dunkelmodus-Variante würde helle Schrift überstrahlen);
-    // die Lesbarkeit kommt aus Transparenz + Ebene unter der Schrift.
+    // Textmarker behält seine kräftige Farbe; die Lesbarkeit kommt aus Transparenz + Ebene unter der Schrift.
     if (s.tool === "highlighter" || s.tape) { paint(ctx, s, ox, oy, s.color); return; }
     if (s.pts.length < 2) {
       const top = topsRef.current[s.blockId] ?? 0;
-      paint(ctx, s, ox, oy, displayInk(s.color, paperAtY(top + oy + (s.pts[0]?.y ?? 0))));
+      paintInk(ctx, s, ox, oy, paperAtY(top + oy + (s.pts[0]?.y ?? 0)));
       return;
     }
     const top = topsRef.current[s.blockId] ?? 0;
     let run: Pt[] = [], runStart = 0, runEnd = 0, region: "pdf" | "blank" | "gap" | null = null;
     const flush = () => {
       if (!run.length || !region) return;
-      paint(ctx, { ...s, pts: run }, ox, oy, displayInk(s.color, region), runStart === 0, runEnd === s.pts.length - 1);
+      paintInk(ctx, { ...s, pts: run }, ox, oy, region, runStart === 0, runEnd === s.pts.length - 1);
     };
     for (let i = 0; i < s.pts.length; i++) {
       const p = s.pts[i], nextRegion = paperAtY(top + oy + p.y);
@@ -1615,6 +1617,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       const r = textRect(liveText(t));
       n++; x0 = Math.min(x0, r.x0); y0 = Math.min(y0, r.y0); x1 = Math.max(x1, r.x1); y1 = Math.max(y1, r.y1);
     }
+    for (const im0 of imagesRef.current) if (sel.current.has(im0.id)) {
+      const im = liveImage(im0), t = topsRef.current[im.blockId] ?? 0;
+      n++; x0 = Math.min(x0, im.x); y0 = Math.min(y0, t + im.y); x1 = Math.max(x1, im.x + im.w); y1 = Math.max(y1, t + im.y + im.h);
+    }
     return n ? { x0: x0 - 8, y0: y0 - 8, x1: x1 + 8, y1: y1 + 8 } : null;
   }
   function xfPt(p: { x: number; y: number }) { // Live-Transformation (Skalieren/Drehen um Pivot) + Verschiebung
@@ -1691,6 +1697,21 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   };
   const liveText = (t: TextField): TextField =>
     sel.current.has(t.id) && (xf.current || dragOff.current.x || dragOff.current.y) ? xformText(t, xf.current ?? IDENT, dragOff.current.x, dragOff.current.y) : t;
+  // Bilder in einer gemischten Lasso-Auswahl: wie Textfelder – Mittelpunkt wandert mit, Größe skaliert, das Bild selbst dreht nicht
+  const xformImage = (im: ImageItem, k: XF, dx = 0, dy = 0): ImageItem => {
+    const top = topsRef.current[im.blockId] ?? 0, c = Math.cos(k.rot), n = Math.sin(k.rot);
+    const ax = im.x + im.w / 2 - k.px, ay = top + im.y + im.h / 2 - k.py;
+    const cx = k.px + k.s * (c * ax - n * ay) + dx, cy = k.py + k.s * (n * ax + c * ay) + dy;
+    const w = Math.max(16, im.w * k.s), h = (w * im.h) / im.w;
+    return { ...im, x: cx - w / 2, y: cy - h / 2 - top, w, h };
+  };
+  const liveImage = (im: ImageItem): ImageItem =>
+    sel.current.has(im.id) && (xf.current || dragOff.current.x || dragOff.current.y) ? xformImage(im, xf.current ?? IDENT, dragOff.current.x, dragOff.current.y) : im;
+  const anchoredImage = (im: ImageItem): ImageItem => { // nach dem Verschieben: Block = der, in dem die Bildmitte liegt
+    const abs = (topsRef.current[im.blockId] ?? 0) + im.y, b = blockAt(abs + im.h / 2);
+    growTail(abs + im.h);
+    return { ...im, blockId: b.id, y: abs - (topsRef.current[b.id] ?? 0) };
+  };
 
   const buildShape = (d: { x: number; y: number }, snapAngle = false) => {
     const a = shapeA.current!, b = blockAt(a.y), top = topsRef.current[b.id];
@@ -1700,7 +1721,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     if (snapAngle && (base === "line" || base === "arrow")) d = snapToAngle(a, d, 15);
     const kind = base === "line" && hasArrow(style) ? "arrow" : base;
     const fill = !lineTool && shapeFill && kind !== "line" && kind !== "arrow" && kind !== "axes";
-    cur.current = { id: cur.current?.id ?? uid(), blockId: b.id, tool: !lineTool && activePen.kind === "marker" ? "highlighter" : "pen", color: lineTool ? lineColor : color, size: lineTool ? lineSize : size, penKind: lineTool ? "ballpoint" : activePen.kind, lineStyle: style, pts: shapePts(kind, a, d, lineTool ? lineSize : size).map((p) => ({ ...p, y: p.y - top })), raw: true, ...(fill ? { fill: true } : {}) };
+    cur.current = { id: cur.current?.id ?? uid(), blockId: b.id, tool: !lineTool && activePen.kind === "marker" ? "highlighter" : "pen", ...artFlag, color: lineTool ? lineColor : color, size: lineTool ? lineSize : size, penKind: lineTool ? "ballpoint" : activePen.kind, lineStyle: style, pts: shapePts(kind, a, d, lineTool ? lineSize : size).map((p) => ({ ...p, y: p.y - top })), raw: true, ...(fill ? { fill: true } : {}) };
     growTail(d.y);
   };
 
@@ -2249,12 +2270,12 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       holdAnchor.current = { x: e.clientX, y: e.clientY }; holdAt.current = performance.now();
       const b = blockAt(d.y);
       const strokeTool = activePen.kind === "marker" ? "highlighter" : useTool;
-      cur.current = { id: uid(), blockId: b.id, tool: strokeTool, color, size, penKind: activePen.kind, lineStyle, ...(activePen.strength !== undefined && activePen.strength !== 50 ? { st: activePen.strength } : {}), pts: [{ x: d.x, y: d.y - topsRef.current[b.id], p: e.pointerType === "pen" && e.pressure > 0 ? e.pressure : 0.5 }] };
+      cur.current = { id: uid(), blockId: b.id, tool: strokeTool, color, size, penKind: activePen.kind, lineStyle, ...artFlag, ...(activePen.strength !== undefined && activePen.strength !== 50 ? { st: activePen.strength } : {}), pts: [{ x: d.x, y: d.y - topsRef.current[b.id], p: e.pointerType === "pen" && e.pressure > 0 ? e.pressure : 0.5 }] };
       inkFilter.current = createInkFilter(); filterInk(inkFilter.current, d.x, d.y - topsRef.current[b.id], e.timeStamp, inkSmoothingRef.current, zoomRef.current); // Startpunkt exakt
     } else if (useTool === "text") {
       const b = blockAt(d.y), id = uid();
       textBefore.current = snap(); creating.current = true; focusId.current = id;
-      textFields.current = [...textFields.current, { id, blockId: b.id, text: "", x: d.x, y: d.y - topsRef.current[b.id], width: Math.max(80, Math.min(260, PAGE_W - d.x - 8)), height: 28, fontSize: textSize, color }];
+      textFields.current = [...textFields.current, { id, blockId: b.id, text: "", x: d.x, y: d.y - topsRef.current[b.id], width: Math.max(80, Math.min(260, PAGE_W - d.x - 8)), height: 28, fontSize: textSize, color, ...artFlag }];
       bump();
     } else if (useTool === "shape" || useTool === "line") { shapeA.current = d; buildShape(d); }
     else if (useTool === "eraser") { erase(d); eraseLast.current = d; }
@@ -2373,7 +2394,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     // Keine vorhergesagten Stiftpunkte mehr anzeigen: bei Richtungswechseln (Buchstabenbögen) lag die Vorhersage daneben
     // und zeichnete kurz einen falschen Ausläufer an die Spitze, der im nächsten Bild verschwand – sichtbares Zucken/Haken.
     predicted.current = null;
-    if ((xf.current || drag.current) && textFields.current.some((t) => sel.current.has(t.id))) bump(); // Textfeld-Vorschau
+    if ((xf.current || drag.current) && (textFields.current.some((t) => sel.current.has(t.id)) || imagesRef.current.some((im) => sel.current.has(im.id)))) bump(); // Textfeld-/Bild-Vorschau
     schedule();
   };
   const onUp = (e: React.PointerEvent) => {
@@ -2498,7 +2519,15 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         const r = textRect(t);
         return [{ x: r.x0, y: r.y0 }, { x: r.x1, y: r.y0 }, { x: r.x1, y: r.y1 }, { x: r.x0, y: r.y1 }].every((c) => inPoly(c, poly));
       }).map((t) => t.id);
-      sel.current = new Set([...hitS, ...hitT]);
+      // Bilder: erfasst, wenn die Mitte oder mindestens drei Ecken im Lasso liegen
+      const hitI = imagesRef.current.filter((im) => {
+        const t = topsRef.current[im.blockId] ?? 0, cs = [{ x: im.x, y: t + im.y }, { x: im.x + im.w, y: t + im.y }, { x: im.x + im.w, y: t + im.y + im.h }, { x: im.x, y: t + im.y + im.h }];
+        return inPoly({ x: im.x + im.w / 2, y: t + im.y + im.h / 2 }, poly) || cs.filter((c) => inPoly(c, poly)).length >= 3;
+      }).map((im) => im.id);
+      if (!hitS.length && !hitT.length && hitI.length) { // nur Bild(er) umfahren: das oberste Bild mit eigenen Eckgriffen auswählen
+        sel.current = new Set(); setSelImg(hitI[hitI.length - 1]);
+        if (hitI.length > 1) flash("Mehrere Bilder umfahren · das oberste ist ausgewählt");
+      } else sel.current = new Set([...hitS, ...hitT, ...hitI]);
       if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur(); // Tastatur gehört jetzt dem Lasso
     }
     if (xf.current) { // Transformation dauerhaft in die Punkte schreiben und über moved() im passenden Block verankern
@@ -2507,6 +2536,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         const bb = selBox(); if (bb) growTail(bb.y1);
         strokes.current = strokes.current.map((s) => (sel.current.has(s.id) ? moved(xformStroke(s, t), 0, 0) : s));
         textFields.current = textFields.current.map((tf) => (sel.current.has(tf.id) ? movedText(xformText(tf, t), 0, 0) : tf));
+        imagesRef.current = imagesRef.current.map((im) => (sel.current.has(im.id) ? anchoredImage(xformImage(im, t)) : im));
       }
       xf.current = null;
     }
@@ -2516,6 +2546,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         const bb = selBox(); if (bb) growTail(bb.y1);
         strokes.current = strokes.current.map((s) => (sel.current.has(s.id) ? moved(s, x, y) : s));
         textFields.current = textFields.current.map((tf) => (sel.current.has(tf.id) ? movedText(tf, x, y) : tf));
+        imagesRef.current = imagesRef.current.map((im) => (sel.current.has(im.id) ? anchoredImage({ ...im, x: im.x + x, y: im.y + y }) : im));
       }
       dragOff.current = { x: 0, y: 0 };
     }
@@ -2524,7 +2555,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     if (usedTool === "lasso" && tool !== "lasso" && sel.current.size > 0) { // Seitentaste: Auswahl sofort bearbeitbar (Griffe, Kopieren, Löschen)
       setTool("lasso"); flash("Auswahl mit der Stift-Seitentaste · Lasso ist jetzt aktiv");
     }
-    if (strokes.current !== before.current.strokes || (usedTool !== "text" && textFields.current !== before.current.texts)) pushHist(before.current);
+    if (strokes.current !== before.current.strokes || (usedTool !== "text" && textFields.current !== before.current.texts) || imagesRef.current !== before.current.images) pushHist(before.current);
     bump(); // 1 Geste = 1 Undo-Schritt
     schedule();
   };
@@ -3032,7 +3063,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     flash("Bild entfernt · Rückgängig mit Strg+Z");
   };
   /** Bild mit dem Lasso verschieben („move“) oder an der Ecke proportional skalieren („resize“). */
-  const startImageDrag = (e: React.PointerEvent, im: ImageItem, mode: "move" | "resize") => {
+  const startImageDrag = (e: React.PointerEvent, im: ImageItem, mode: "move" | "resize", corner: 0 | 1 | 2 | 3 = 2) => { // corner: 0 oben links, 1 oben rechts, 2 unten rechts, 3 unten links
     if (!canEdit || tool !== "lasso") return;
     e.stopPropagation(); e.preventDefault();
     setSelImg(im.id);
@@ -3047,8 +3078,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       imagesRef.current = imagesRef.current.map((x) => {
         if (x.id !== im.id) return x;
         if (mode === "move") return { ...x, x: clamp(im.x + dx, 24 - im.w, PAGE_W - 24), y: Math.max(-top0, im.y + dy) };
-        const w = clamp(im.w + Math.max(dx, (dy * im.w) / im.h), 32, PAGE_W * 2);
-        return { ...x, w, h: (w * im.h) / im.w };
+        const sx = corner === 1 || corner === 2 ? 1 : -1, sy = corner >= 2 ? 1 : -1;
+        const w = clamp(im.w + Math.max(sx * dx, (sy * dy * im.w) / im.h), 32, PAGE_W * 2), h = (w * im.h) / im.w;
+        return { ...x, w, h, x: sx < 0 ? im.x + im.w - w : im.x, y: sy < 0 ? im.y + im.h - h : im.y };
       });
       bump();
     };
@@ -3096,6 +3128,73 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       onConfirm: (r) => { close(); void runExport(r.pages, pages); },
     });
   };
+  /* ───── Bild-Export: gewählte Seiten als PNG/JPG (mehrere Seiten als ZIP) ───── */
+  const exportImages = () => {
+    const pages = exportPageCount(), renderer = makeExportRenderer();
+    const close = () => { setPageDialog(null); renderer.dispose(); };
+    setPageDialog({
+      mode: "export", title: "Als Bild exportieren", subtitle: `${pages} ${pages === 1 ? "Seite" : "Seiten"} · ein Bild je Seite`, pageCount: pages, imageOptions: true,
+      renderThumb: async (i, cv, width) => { const S = width / PAGE_W; cv.width = Math.round(PAGE_W * S); cv.height = Math.round((renderer.pages[i]?.h ?? EXPORT_TH) * S); await renderer.tile(cv, i, S, true); },
+      confirmLabel: (n) => n === 1 ? "Bild erstellen" : `${n} Bilder erstellen`,
+      onCancel: close,
+      onConfirm: (r) => { close(); void runImageExport(r.pages, r.image ?? { fmt: "png", scale: 2, inkOnly: false }); },
+    });
+  };
+  const canvasBlob = (cv: HTMLCanvasElement, fmt: "png" | "jpg") => new Promise<Blob>((res, rej) => cv.toBlob((b) => (b ? res(b) : rej(new Error("Bild konnte nicht erzeugt werden"))), fmt === "jpg" ? "image/jpeg" : "image/png", 0.92));
+  const runImageExport = async (sel: number[], o: ImageExportOptions) => {
+    setSaved("Erzeuge Bilder …");
+    const renderer = makeExportRenderer(), base = (title?.split(" › ").pop() || "Notiz").replace(/[\\/:*?"<>|]/g, "-"), ext = o.fmt === "jpg" ? "jpg" : "png";
+    const files: { blob: Blob; name: string }[] = [];
+    try {
+      for (let k = 0; k < sel.length; k++) {
+        const pg = renderer.pages[sel[k]];
+        if (!pg) continue;
+        const S = Math.min(o.scale, 8192 / Math.max(PAGE_W, pg.h)); // unter der Canvas-Grenze von iPadOS bleiben
+        const cv = document.createElement("canvas"); cv.width = Math.round(PAGE_W * S); cv.height = Math.round(pg.h * S);
+        await renderer.tile(cv, sel[k], S, false, o.inkOnly);
+        files.push({ blob: await canvasBlob(cv, o.fmt), name: `${base} Seite ${String(sel[k] + 1).padStart(String(renderer.pages.length).length, "0")}.${ext}` });
+        cv.width = cv.height = 0;
+        if (sel.length > 3) setSaved(`Erzeuge Bilder … ${k + 1}/${sel.length}`);
+      }
+    } catch (err) { setSaved(isQuotaError(err) ? "Export fehlgeschlagen: Speicher voll" : "Bild-Export fehlgeschlagen – bitte erneut versuchen"); return; }
+    finally { renderer.dispose(); }
+    if (!files.length) return;
+    setSaved("");
+    // Teilen erst nach einem frischen Fingertipp: das Erzeugen dauert, danach erlaubt das iPad das Teilen-Menü sonst nicht mehr
+    setShareReady({ files, zipName: `${base} (Seiten ${formatPageRange(sel).replace(/–/g, "-")}).zip` });
+  };
+  /** Lasso-Auswahl (Striche, Texte, Bilder) als PNG mit durchsichtigem Hintergrund teilen/speichern */
+  const exportSelectionImage = async () => {
+    const imgSel = imagesRef.current.filter((im) => sel.current.has(im.id) || im.id === selImg);
+    const bb = sel.current.size ? selBox() : (() => { const im = imgSel[0]; if (!im) return null; const t = topsRef.current[im.blockId] ?? 0; return { x0: im.x - 8, y0: t + im.y - 8, x1: im.x + im.w + 8, y1: t + im.y + im.h + 8 }; })();
+    if (!bb) return;
+    const w = bb.x1 - bb.x0, h = bb.y1 - bb.y0, S = Math.min(3, 8192 / Math.max(w, h));
+    const cv = document.createElement("canvas"); cv.width = Math.max(1, Math.round(w * S)); cv.height = Math.max(1, Math.round(h * S));
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    setSaved("Bild wird erstellt …");
+    try {
+      ctx.scale(S, S); ctx.translate(-bb.x0, -bb.y0);
+      for (const im of imgSel) {
+        const t = (topsRef.current[im.blockId] ?? 0) + im.y, url = imgUrls[im.assetId];
+        if (!url) continue;
+        const el = new Image(); el.src = url; await el.decode().catch(() => undefined);
+        if (im.tint) { const tc = document.createElement("canvas"); tc.width = el.naturalWidth || 1; tc.height = el.naturalHeight || 1; const tx = tc.getContext("2d")!; tx.drawImage(el, 0, 0); tx.globalCompositeOperation = "source-in"; tx.fillStyle = im.tint; tx.fillRect(0, 0, tc.width, tc.height); ctx.drawImage(tc, im.x, t, im.w, im.h); tc.width = tc.height = 0; }
+        else ctx.drawImage(el, im.x, t, im.w, im.h);
+      }
+      for (const st of strokes.current) if (sel.current.has(st.id)) { if (st.tool === "highlighter") { ctx.save(); ctx.globalAlpha = HL_OPACITY_LIGHT; paint(ctx, st, 0, 0, st.color, true, true, 1); ctx.restore(); } else if (st.tape) paint(ctx, st, 0, 0, st.color); else paintInk(ctx, st, 0, 0, "pdf"); }
+      for (const t of textFields.current) if (sel.current.has(t.id)) {
+        const lh = t.fontSize * 1.375; let y = (topsRef.current[t.blockId] ?? 0) + t.y + 2;
+        ctx.save(); ctx.fillStyle = t.color; ctx.font = `${t.fontSize}px sans-serif`; ctx.textBaseline = "top";
+        const th = strokeHalo(t, "pdf"); if (th) { ctx.shadowColor = th; ctx.shadowBlur = clamp(1.3 * S, 1.5, 7); }
+        for (const line of t.text.split("\n")) { ctx.fillText(line, t.x + 2, y); y += lh; }
+        ctx.restore();
+      }
+      const blob = await canvasBlob(cv, "png"), name = `${(title?.split(" › ").pop() || "Notiz")} Ausschnitt.png`;
+      setSaved(""); setShareReady({ files: [{ blob, name }], zipName: name });
+    } catch { setSaved("Bild konnte nicht erstellt werden"); }
+    finally { cv.width = cv.height = 0; }
+  };
   const runExport = async (sel: number[], total: number) => {
     setSaved("Exportiere …");
     try { await exportPdfInner(sel, total); }
@@ -3134,11 +3233,6 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const exportPageCount = () => exportPages().length;
   /** Zeichnet A4-Kachel i in ein Canvas (Maßstab S). Gleiche Reihenfolge wie bisher: Papier/PDF → Bilder → Textmarker → Schrift → Texte. */
   const makeExportRenderer = () => {
-    const printableInk = (ink: string) => {
-      if (!/^#[0-9a-f]{6}$/i.test(ink)) return ink;
-      const [r, g, b] = [1, 3, 5].map((i) => parseInt(ink.slice(i, i + 2), 16) / 255);
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.94 ? "#111827" : ink;
-    };
     const bs = blocksRef.current, bmp = new Map<string, CanvasImageSource & { width: number; height: number }>(), imgs = new Map<string, ImageBitmap | null>();
     const free = (c: unknown) => { if (c instanceof HTMLCanvasElement) { c.width = 0; c.height = 0; } else if (c instanceof ImageBitmap) c.close(); };
     // PDF-Seiten werden erst für die Kachel gerendert, die sie braucht, und danach wieder freigegeben (spart Speicher bei langen PDFs).
@@ -3182,16 +3276,16 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       if (tpl === "grid") for (let x = 0; x <= PAGE_W; x += 24) { ctx.moveTo(x + 0.5, top); ctx.lineTo(x + 0.5, top + h); }
       ctx.stroke();
     };
-    const tile = async (cv: HTMLCanvasElement, i: number, S: number, thumb = false) => {
+    const tile = async (cv: HTMLCanvasElement, i: number, S: number, thumb = false, inkOnly = false) => { // inkOnly: nur Mitschrift, ohne Papier/PDF (durchsichtig)
       const pg = pages[i];
       if (!pg) return;
-      const y0 = pg.y0, TH = pg.contentH, getBmp = await ensureBitmaps(y0, TH, S, thumb);
+      const y0 = pg.y0, TH = pg.contentH, getBmp = inkOnly ? () => null : await ensureBitmaps(y0, TH, S, thumb); // nur Mitschrift: PDF gar nicht erst rendern
       const ctx = cv.getContext("2d")!;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height);
+      if (inkOnly) ctx.clearRect(0, 0, cv.width, cv.height); else { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height); }
       ctx.scale(S, S); ctx.translate(0, -y0);
       ctx.save(); ctx.beginPath(); ctx.rect(-PAGE_W, y0, PAGE_W * 3, TH); ctx.clip(); // nur dieser Abschnitt – die nächste Seite beginnt auf einem neuen Blatt
-      for (const b of bs) {
+      if (!inkOnly) for (const b of bs) {
         const t = topsRef.current[b.id];
         if (t + b.height + b.gap < y0 || t > y0 + TH) continue;
         if (b.kind === "pdf") {
@@ -3222,11 +3316,12 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         ctx.drawImage(layer, 0, 0); ctx.restore();
         layer.width = 0; layer.height = 0;
       }
-      for (const s of strokes.current) if (s.tool !== "highlighter" && onTile(s)) paint(ctx, s, 0, 0, s.tape ? s.color : printableInk(s.color));
+      for (const s of strokes.current) if (s.tool !== "highlighter" && onTile(s)) { if (s.tape) paint(ctx, s, 0, 0, s.color); else paintInk(ctx, s, 0, 0, "pdf"); } // Export immer auf weißem Papier: Notiz-Striche mit Umriss wie am Bildschirm
       textFields.current.forEach((t) => {
         const lh = t.fontSize * 1.375;
         let y = (topsRef.current[t.blockId] ?? 0) + t.y + 2;
-        ctx.fillStyle = printableInk(t.color); ctx.font = `${t.fontSize}px sans-serif`; ctx.textBaseline = "top";
+        ctx.save(); ctx.fillStyle = t.color; ctx.font = `${t.fontSize}px sans-serif`; ctx.textBaseline = "top";
+        const th = strokeHalo(t, "pdf"); if (th) { ctx.shadowColor = th; ctx.shadowBlur = clamp(1.3 * S, 1.5, 7); }
         for (const para of t.text.split("\n")) {
           let line = "";
           for (const w of para.split(" ")) {
@@ -3235,6 +3330,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           }
           ctx.fillText(line, t.x + 2, y); y += lh;
         }
+        ctx.restore();
       });
       for (const n of stickiesRef.current) { // Notizzettel: Fläche mit Rand, Text wie auf dem Zettel
         const t = (topsRef.current[n.blockId] ?? 0) + n.y, lines = n.folded ? [n.text.split("\n")[0] ?? ""] : n.text.split("\n"), h = 30 + (n.folded ? 0 : Math.max(60, lines.length * 26));
@@ -3335,10 +3431,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tool]);
   const deleteSel = () => {
-    if (!sel.current.size) return;
+    if (!sel.current.size) { if (selImg) deleteImage(selImg); return; }
     const b0 = snap();
     strokes.current = strokes.current.filter((x) => !sel.current.has(x.id));
     textFields.current = textFields.current.filter((t) => !sel.current.has(t.id));
+    imagesRef.current = imagesRef.current.filter((im) => !sel.current.has(im.id));
     sel.current = new Set(); pushHist(b0); bump(); schedule();
   };
   /** Geschlossene Form (Kreis, Rechteck, frei gezeichnete Schleife …): nur solche lassen sich füllen. */
@@ -3440,6 +3537,15 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const b0 = snap();
     imagesRef.current = imagesRef.current.map((im) => (im.id === selImg ? { ...im, tint: c } : im));
     pushHist(b0); bump(); schedule();
+  };
+  /** Ausgewähltes Bild per Knopf skalieren (Mitte bleibt stehen); "fit" = Seitenbreite mit Rand */
+  const scaleSelImage = (f: number | "fit") => {
+    const im = imagesRef.current.find((x) => x.id === selImg);
+    if (!im) return;
+    const s0 = snap(), w = f === "fit" ? PAGE_W - 48 : clamp(im.w * f, 32, PAGE_W * 2), h = (w * im.h) / im.w;
+    const x = f === "fit" ? 24 : im.x + (im.w - w) / 2, y = im.y + (im.h - h) / 2;
+    imagesRef.current = imagesRef.current.map((it) => (it.id === im.id ? anchoredImage({ ...it, x, y, w, h }) : it));
+    pushHist(s0); bump(); schedule();
   };
   /** Strichstärke und Schriftgröße der Auswahl ändern (Faktor > 1 = dicker/größer) */
   const resizeSel = (f: number) => {
@@ -3776,6 +3882,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </span></>}
         <CtxSep />
         {colorSlotsUi}
+        {!marker && <><CtxSep />
+        <span className="xnts-ctx__group" role="group" aria-label="Schreibmodus">
+          <button type="button" className="xnts-ctx__btn" aria-pressed={inkMode === "note"} onClick={() => { setInkMode("note"); flash("Notiz: schlecht sichtbare Tinte (z. B. Weiß auf Weiß) bekommt einen Umriss"); }}
+            title="Notiz: Weiß auf Weiß oder Schwarz auf Dunkel bekommt einen feinen Umriss, damit die Schrift lesbar bleibt">Notiz</button>
+          <button type="button" className="xnts-ctx__btn" aria-pressed={inkMode === "art"} onClick={() => { setInkMode("art"); flash("Zeichnen: echte Farbe ohne Umriss – Weiß auf Weiß bleibt unsichtbar"); }}
+            title="Zeichnen: echte Farbe, keine Anpassung (Weiß auf Weiß ist gewollt)">Zeichnen</button>
+        </span></>}
         <button type="button" className="xnts-ctx__btn xnts-ctx__info" onClick={() => flash(penHint)} title={penHint} aria-label="Hinweis zu Linien und Formen">ⓘ</button>
       </>;
     }
@@ -3881,7 +3994,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   };
   const focusIcon = <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>;
   const penHint = smartShapesEnabled ? "Gerade Linien werden beim Absetzen begradigt · Strich-Ende 0,5 s halten = Form glätten / Winkel ändern" : "Automatisches Glätten und Verbinden deaktiviert";
-  const lassoHint = "Linie antippen · Endpunkt ziehen = Winkel ändern · ↻ dreht die Auswahl";
+  const lassoHint = "Linie antippen · Endpunkt ziehen = Winkel ändern · ↻ dreht die Auswahl · Bild antippen oder umfahren → an den Ecken größer/kleiner ziehen";
 
   return (
     <div className="notiz-workspace relative h-full flex-1 min-w-0 flex flex-col bg-slate-100 text-slate-800 select-none overscroll-none" data-theme={darkMode ? "dark" : "light"} data-paper={paperDark ? "dark" : "white"}>
@@ -4059,6 +4172,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               <label className="xnts-ctx__slider"><input type="range" min={MIN_Z} max={MAX_Z} step={0.05} value={zoom} onChange={(e) => setZoom(+e.target.value)} aria-label="Zoomstufe" /></label>
               <button type="button" className="xnts-ctx__btn" onClick={() => setZoom((scRef.current!.clientWidth - 32) / PAGE_W)} title="Seite auf Fensterbreite einpassen">Breite</button>
             </div>
+            <div className="xnts-ctx__group" role="group" aria-label="Zoom-Schnellwahl">
+              {[0.5, 2, 4, 6, 8].map((z) => <button key={z} type="button" className="xnts-ctx__btn" aria-pressed={Math.abs(zoom - z) < 0.01} onClick={() => setZoom(z)}>{z * 100} %</button>)}
+            </div>
           </div>
         </div>}
         {!focus && functionMenuOpen && <div className="xnts-ctx xnts-ctx--menu" onPointerDown={(e) => e.stopPropagation()}>
@@ -4086,6 +4202,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               </span>}
               <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); printNote(); }} title="Drucken in Originalgröße (100 %)">Drucken</button>
               <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); exportPdf(); }}>Als PDF exportieren</button>
+              <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); exportImages(); }}>Als Bild exportieren</button>
             </div>
             {canEdit && hasPdf && <><CtxSep />
             <div className="xnts-ctx__group" role="group" aria-label="Seiten entfernen">
@@ -4199,17 +4316,20 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                   )}
                 </div>
               ))}
-              {imagesRef.current.map((im) => { const on = selImg === im.id, editable = canEdit && tool === "lasso" && !pdfDeleteMode;
-                return <div key={im.id} className={"xnts-img" + (on ? " is-selected" : "")} style={{ left: im.x, top: (tops[im.blockId] ?? 0) + im.y, width: im.w, height: im.h, pointerEvents: editable ? "auto" : "none", cursor: editable ? "move" : undefined }}
-                  onPointerDown={(e) => startImageDrag(e, im, "move")}>
+              {imagesRef.current.map((im0) => { const inGroup = sel.current.has(im0.id), im = liveImage(im0), on = selImg === im.id || inGroup, editable = canEdit && tool === "lasso" && !pdfDeleteMode;
+                // Teil einer gemischten Lasso-Auswahl: Ereignisse gehen an die Zeichenfläche (gemeinsam verschieben/skalieren mit den Griffen der Auswahl)
+                return <div key={im.id} className={"xnts-img" + (on ? " is-selected" : "")} style={{ left: im.x, top: (tops[im.blockId] ?? 0) + im.y, width: im.w, height: im.h, pointerEvents: editable && !inGroup ? "auto" : "none", cursor: editable ? "move" : undefined }}
+                  onPointerDown={(e) => startImageDrag(e, im0, "move")}>
                   {imgUrls[im.assetId]
                     ? im.tint
                       ? <div aria-hidden="true" style={{ width: "100%", height: "100%", backgroundColor: im.tint, WebkitMaskImage: `url(${imgUrls[im.assetId]})`, maskImage: `url(${imgUrls[im.assetId]})`, WebkitMaskSize: "100% 100%", maskSize: "100% 100%", WebkitMaskRepeat: "no-repeat", maskRepeat: "no-repeat" }} />
                       : <img src={imgUrls[im.assetId]} alt="" draggable={false} />
                     : <span className="xnts-img__ph">Bild wird geladen …</span>}
-                  {on && editable && <>
+                  {selImg === im.id && editable && <>
                     <button type="button" className="xnts-img__del" style={{ transform: `scale(${1 / zoom})` }} title="Bild entfernen (Entf)" aria-label="Bild entfernen" onPointerDown={(e) => e.stopPropagation()} onClick={() => deleteImage(im.id)}>✕</button>
-                    <span className="xnts-img__handle" style={{ transform: `scale(${1 / zoom})` }} title="Ziehen: Größe ändern" onPointerDown={(e) => startImageDrag(e, im, "resize")} />
+                    {([0, 1, 2, 3] as const).map((c) => ( // Griffe an allen vier Ecken; die gegenüberliegende Ecke bleibt stehen
+                      <span key={c} className={"xnts-img__handle xnts-img__handle--" + ["tl", "tr", "br", "bl"][c]} style={{ transform: `scale(${1 / zoom})` }} title="Ziehen: Größe ändern" onPointerDown={(e) => startImageDrag(e, im, "resize", c)} />
+                    ))}
                   </>}
                 </div>; })}
               {stickiesRef.current.filter((n) => tops[n.blockId] !== undefined).map((n) => (
@@ -4249,7 +4369,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                   onChange={(e) => { const el = e.target; el.style.height = "auto"; editText(tf.id, { text: el.value, height: el.scrollHeight / zoom }); }}
                   onBlur={finishText}
                   className={`w-full bg-transparent outline-none resize-none overflow-hidden border border-dashed rounded-sm leading-snug block ${readOnly || focus ? "border-transparent" : "border-blue-300/70"}`}
-                  style={{ color: displayInk(tf.color, paperAtY((topsRef.current[tf.blockId] ?? 0) + tf.y)), fontSize: tf.fontSize * zoom, height: textH(tf) * zoom }} />
+                  style={{ color: tf.color, textShadow: haloShadow(strokeHalo(tf, paperAtY((topsRef.current[tf.blockId] ?? 0) + tf.y)), Math.max(1, zoom)), fontSize: tf.fontSize * zoom, height: textH(tf) * zoom }} />
                 {(() => { // mehrere Kurven bzw. Ableiten/Integrieren je Kurve → gemeinsamer Graph; ältere Einzelfunktionen behalten ihren bisherigen Graphen
                   const curves = curvesFromText(tf.text, tf.functionCurves), multi = curves.length > 1 || (!!tf.functionCurves && curves.length > 0);
                   if (!multi && !expression) return null;
@@ -4322,7 +4442,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               <select id="app-theme" value={theme} onChange={(e) => onThemeChange(e.target.value as ThemePreference)} className="notiz-settings-select">
                 <option value="system">Wie auf diesem Gerät</option><option value="light">Hell</option><option value="dark">Dunkel</option>
               </select>
-              <p>PDFs und Bilder behalten ihre Originalfarben. Striche passen ihren Kontrast beim Übergang zwischen PDF, Raster-Zwischenraum und dunkler Schreibfläche an.</p>
+              <p>PDFs und Bilder behalten ihre Originalfarben. Tinte wird immer in ihrer echten Farbe gezeichnet: im Modus „Notiz“ bekommt kaum sichtbare Schrift (z. B. Weiß auf Weiß) einen feinen Umriss, im Modus „Zeichnen“ bleibt sie unverändert.</p>
               {onLibrary && <label className="notiz-check-row"><input type="checkbox" checked={!homeMode} onChange={(e) => window.dispatchEvent(new CustomEvent("xnts-classic-library", { detail: e.target.checked }))} /><span><strong>Klassische Bibliothek</strong><small>Statt des Startbildschirms mit Ordner-Kacheln die bisherige Bibliothek am Rand verwenden.</small></span></label>}
               <label className="notiz-check-row"><input type="checkbox" checked={paperWhite} onChange={(e) => setPaperWhite(e.target.checked)} /><span><strong>Papier immer weiß</strong><small>Auch im dunklen Modus bleibt das Schreibpapier weiß – nur Leisten und Hintergrund werden dunkel.</small></span></label>
               <label htmlFor="pen-design">Aussehen der Stifte</label>
@@ -4381,7 +4501,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             </section>
             <section className="notiz-settings-section">
               <h3>Speicherung &amp; Export</h3><p><span className="xnts-status xnts-status--local">lokal gespeichert</span> Notizen und PDFs werden lokal auf diesem Gerät gespeichert (IndexedDB).</p>
-              <div className="flex flex-wrap gap-2"><button className={btn(false)} onClick={onBackup}>Backup speichern</button><button className={btn(false)} onClick={onRestore}>Backup laden</button><button className={btn(false)} onClick={exportPdf}>Als PDF exportieren</button></div>
+              <div className="flex flex-wrap gap-2"><button className={btn(false)} onClick={onBackup}>Backup speichern</button><button className={btn(false)} onClick={onRestore}>Backup laden</button><button className={btn(false)} onClick={exportPdf}>Als PDF exportieren</button><button className={btn(false)} onClick={exportImages}>Als Bild exportieren</button></div>
               <p>Notizen, PDFs und Einstellungen bleiben lokal. Cloud-Backup ist nicht eingerichtet. Für ein anderes Gerät kannst du ein vollständiges Backup exportieren und dort wieder laden.</p>
             </section>
           </div>
@@ -4419,7 +4539,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           {tool === "lasso" && lassoOverPdf() && abtn("PDF-Ausschnitt kopieren", () => void copyPdfCut(), false)}
           {abtn("Kopieren", copySel, sel.current.size === 0)}
           {abtn("Einfügen", pasteClip, !clipFilled)}
-          {abtn("Löschen", deleteSel, sel.current.size === 0)}
+          {abtn("Löschen", deleteSel, sel.current.size === 0 && !selImg)}
+          {abtn("Als Bild teilen", () => void exportSelectionImage(), sel.current.size === 0 && !selImg)}
           {(sel.current.size > 0 || !!selImg) && <>
             <span className="w-px self-stretch bg-slate-200 mx-1" aria-hidden="true" />
             {colorSlots.map((c) => (
@@ -4428,6 +4549,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 className="w-12 h-12 rounded-full border-2 border-white shadow ring-1 ring-slate-300 active:scale-95" />
             ))}
             {selImg && imagesRef.current.find((im) => im.id === selImg)?.tint && abtn("Originalfarbe", () => tintSelImage(undefined), false)}
+            {selImg && !sel.current.size && <>
+              {abtn("− Kleiner", () => scaleSelImage(0.8), false)}
+              {abtn("＋ Größer", () => scaleSelImage(1.25), false)}
+              {abtn("Seitenbreite", () => scaleSelImage("fit"), false)}
+            </>}
             {sel.current.size > 0 && <>
               {abtn("Dünner", () => resizeSel(0.8), false)}
               {abtn("Dicker", () => resizeSel(1.25), false)}
@@ -4437,6 +4563,23 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </div>
       )}
       {pageDialog && <PageSelectDialog {...pageDialog} />}
+      {shareReady && <div className="xnts-psd-backdrop" role="presentation" onPointerDown={(e) => { if (e.target === e.currentTarget) setShareReady(null); }}>
+        <div className="xnts-psd xnts-psd--small" role="dialog" aria-modal="true" aria-labelledby="xnts-share-title" onPointerDown={(e) => e.stopPropagation()}>
+          <header className="xnts-psd__head">
+            <div><h2 id="xnts-share-title">{shareReady.files.length === 1 ? "Bild ist fertig" : `${shareReady.files.length} Bilder sind fertig`}</h2>
+              <p>Teilen öffnet das Menü des Geräts: WhatsApp, Fotos sichern, AirDrop, Mail …</p></div>
+            <button type="button" className="xnts-psd__close" onClick={() => setShareReady(null)} aria-label="Schließen">✕</button>
+          </header>
+          <footer className="xnts-psd__foot">
+            <span className="xnts-psd__spacer" />
+            <button type="button" className="xnts-psd__btn" onClick={() => setShareReady(null)}>Schließen</button>
+            <button type="button" className="xnts-psd__btn xnts-psd__btn--primary" autoFocus onClick={() => {
+              const r = shareReady; setShareReady(null);
+              void shareImages(r.files, async () => new Blob([buildZip(await Promise.all(r.files.map(async (f) => ({ name: f.name, data: new Uint8Array(await f.blob.arrayBuffer()) })))) as BlobPart], { type: "application/zip" }), r.zipName).catch(() => "cancelled").then((res) => { if (res !== "cancelled") setSaved(res === "shared" ? "Geteilt" : "Gespeichert"); });
+            }}>{shareReady.files.length === 1 ? "Bild teilen" : `${shareReady.files.length} Bilder teilen`}</button>
+          </footer>
+        </div>
+      </div>}
       {pwAsk && (() => { const answer = (pw: string | null) => { const r = pwAsk.resolve; setPwAsk(null); r(pw); }; return (
         <div className="xnts-modal" onPointerDown={(e) => { if (e.target === e.currentTarget) answer(null); }}>
           <form className="xnts-modal__card" role="dialog" aria-modal="true" aria-label="PDF-Passwort"

@@ -36,3 +36,29 @@ export async function saveFile(blob: Blob, filename: string) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
+
+/**
+ * Mehrere Bilder teilen (WhatsApp, Fotos, AirDrop …): jedes als eigenes Bild, nicht als ZIP – WhatsApp zeigt sie dann als Bilder.
+ * Muss direkt aus einem Fingertipp aufgerufen werden (Browser verlangen dafür eine frische Nutzergeste).
+ * Rückgabe: "shared" | "cancelled" | "downloaded" (kein Teilen möglich → Download; mehrere Bilder dann als ZIP).
+ */
+export async function shareImages(files: { blob: Blob; name: string }[], zip: () => Promise<Blob>, zipName: string): Promise<"shared" | "cancelled" | "downloaded"> {
+  const clean = (n: string) => n.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-").trim() || "XNTS-Bild.png";
+  if (Capacitor.isNativePlatform()) {
+    const [{ Filesystem, Directory }, { Share }] = await Promise.all([import("@capacitor/filesystem"), import("@capacitor/share")]);
+    const uris: string[] = [];
+    for (const f of files) uris.push((await Filesystem.writeFile({ path: clean(f.name), data: await asBase64(f.blob), directory: Directory.Cache })).uri);
+    try { await Share.share({ title: files.length === 1 ? clean(files[0].name) : `${files.length} Bilder`, files: uris, dialogTitle: "Bilder teilen" }); return "shared"; }
+    catch { return "cancelled"; }
+  }
+  if (typeof navigator.share === "function" && typeof navigator.canShare === "function") {
+    const list = files.map((f) => new File([f.blob], clean(f.name), { type: f.blob.type || "image/png" }));
+    if (navigator.canShare({ files: list })) {
+      try { await navigator.share({ files: list }); return "shared"; }
+      catch (err) { if ((err as DOMException)?.name === "AbortError") return "cancelled"; /* sonst: Download */ }
+    }
+  }
+  if (files.length === 1) await saveFile(files[0].blob, files[0].name);
+  else await saveFile(await zip(), zipName);
+  return "downloaded";
+}

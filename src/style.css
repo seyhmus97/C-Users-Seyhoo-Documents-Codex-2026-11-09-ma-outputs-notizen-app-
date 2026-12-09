@@ -1904,8 +1904,13 @@ select {
 .xnts-img img { display: block; width: 100%; height: 100%; object-fit: fill; pointer-events: none; }
 .xnts-img__ph { display: grid; place-items: center; width: 100%; height: 100%; background: #f1f5f9; color: #64748b; font-size: 13px; }
 .xnts-img.is-selected { outline: 2px solid #2563eb; outline-offset: 1px; }
-.xnts-img__del { position: absolute; top: -14px; right: -14px; width: 28px; height: 28px; border: 2px solid #fff; border-radius: 50%; background: #dc2626; color: #fff; font-weight: 800; cursor: pointer; transform-origin: center; box-shadow: 0 1px 4px rgb(0 0 0 / 30%); }
-.xnts-img__handle { position: absolute; right: -11px; bottom: -11px; width: 22px; height: 22px; border: 2px solid #fff; border-radius: 6px; background: #2563eb; cursor: nwse-resize; transform-origin: center; box-shadow: 0 1px 4px rgb(0 0 0 / 30%); }
+.xnts-img__del { position: absolute; top: -14px; left: calc(50% - 14px); width: 28px; height: 28px; border: 2px solid #fff; border-radius: 50%; background: #dc2626; color: #fff; font-weight: 800; cursor: pointer; transform-origin: center; box-shadow: 0 1px 4px rgb(0 0 0 / 30%); }
+.xnts-img__handle { position: absolute; width: 22px; height: 22px; border: 2px solid #fff; border-radius: 6px; background: #2563eb; cursor: nwse-resize; transform-origin: center; box-shadow: 0 1px 4px rgb(0 0 0 / 30%); touch-action: none; }
+.xnts-img__handle::before { content: ""; position: absolute; inset: -11px; } /* 44 px Trefferfläche für Finger und Stift */
+.xnts-img__handle--tl { left: -11px; top: -11px; }
+.xnts-img__handle--tr { right: -11px; top: -11px; cursor: nesw-resize; }
+.xnts-img__handle--br { right: -11px; bottom: -11px; }
+.xnts-img__handle--bl { left: -11px; bottom: -11px; cursor: nesw-resize; }
 
 /* iPad/Handy: Umbenennen-Feld mit 16 px, sonst zoomt Safari beim Antippen ins Feld */
 @media (pointer: coarse) { .xnts-rename { font-size: 16px; padding-top: 6px; padding-bottom: 6px; } }
@@ -2101,3 +2106,9 @@ select {
 .xnts-pw__actions { display: flex; justify-content: flex-end; gap: 8px; }
 .xnts-pw__actions button { padding: 8px 16px; border-radius: 10px; border: 1px solid rgb(148 163 184 / 60%); font-weight: 600; background: transparent; color: inherit; }
 .xnts-pw__actions .is-primary { background: var(--xnts-violet); border-color: var(--xnts-violet); color: #fff; }
+
+/* Bild-Export: Format, Schärfe, Hintergrund im Seitendialog */
+.xnts-psd__imgopts { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; padding: 10px 0 0; }
+.xnts-psd__imgopts label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: #475569; }
+.xnts-psd__imgopts select { min-height: 40px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 9px; background: #fff; color: #0f172a; font-size: 14px; }
+.xnts-psd__imgopts small { flex-basis: 100%; color: #64748b; font-size: 12px; }

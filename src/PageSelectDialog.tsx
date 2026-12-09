@@ -6,7 +6,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { formatPageRange, parsePageRange } from "./pageRange";
 
 export type PageSelectSuggestion = { pages: number[]; note: string };
-export type PageSelectResult = { pages: number[]; insertAt: string };
+/** Bild-Export: Format, Schärfe (Faktor zur Bildschirmgröße 100 %) und ob nur die Mitschrift ohne Papier/PDF exportiert wird */
+export type ImageExportOptions = { fmt: "png" | "jpg"; scale: 1 | 2 | 3; inkOnly: boolean };
+export type PageSelectResult = { pages: number[]; insertAt: string; image?: ImageExportOptions };
 
 type Props = {
   mode: "import" | "export";
@@ -19,18 +21,20 @@ type Props = {
   defaultInsert?: string;
   suggestion?: Promise<PageSelectSuggestion | null>;
   confirmLabel: (count: number) => string;
+  imageOptions?: boolean;
   onCancel: () => void;
   onConfirm: (r: PageSelectResult) => void;
 };
 
 const THUMB_W = 118;
 
-export default function PageSelectDialog({ mode, title, subtitle, pageCount, pageLabel = (i) => `Seite ${i + 1}`, renderThumb, insertOptions, defaultInsert, suggestion, confirmLabel, onCancel, onConfirm }: Props) {
+export default function PageSelectDialog({ mode, title, subtitle, pageCount, pageLabel = (i) => `Seite ${i + 1}`, renderThumb, insertOptions, defaultInsert, suggestion, confirmLabel, imageOptions, onCancel, onConfirm }: Props) {
   const [choice, setChoice] = useState<"all" | "range" | "pick">("all");
   const [rangeText, setRangeText] = useState(pageCount > 1 ? `1-${pageCount}` : "1");
   const [picked, setPicked] = useState<Set<number>>(() => new Set(Array.from({ length: pageCount }, (_, i) => i)));
   const [insertAt, setInsertAt] = useState(defaultInsert ?? insertOptions?.[0]?.value ?? "end");
   const [hint, setHint] = useState<string | null>(null);
+  const [img, setImg] = useState<ImageExportOptions>({ fmt: "png", scale: 2, inkOnly: false });
   const touched = useRef(false);
   const gridRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -96,7 +100,7 @@ export default function PageSelectDialog({ mode, title, subtitle, pageCount, pag
   const invert = () => { touched.current = true; setChoice("pick"); setPicked(new Set(Array.from({ length: pageCount }, (_, i) => i).filter((i) => !selectedSet.has(i)))); };
 
   const canConfirm = selected.length > 0 && !(choice === "range" && range.invalid.length);
-  const confirm = () => { if (canConfirm) onConfirm({ pages: selected, insertAt }); };
+  const confirm = () => { if (canConfirm) onConfirm({ pages: selected, insertAt, ...(imageOptions ? { image: img.inkOnly ? { ...img, fmt: "png" as const } : img } : {}) }); };
 
   return (
     <div className="xnts-psd-backdrop" role="presentation" onPointerDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
@@ -141,6 +145,16 @@ export default function PageSelectDialog({ mode, title, subtitle, pageCount, pag
             </button>
           ))}
         </div>
+
+        {imageOptions && <div className="xnts-psd__imgopts" role="group" aria-label="Bildeinstellungen">
+          <label><span>Format</span><select value={img.inkOnly ? "png" : img.fmt} disabled={img.inkOnly} onChange={(e) => setImg({ ...img, fmt: e.target.value as "png" | "jpg" })}>
+            <option value="png">PNG</option><option value="jpg">JPG (kleiner)</option></select></label>
+          <label><span>Schärfe</span><select value={img.scale} onChange={(e) => setImg({ ...img, scale: +e.target.value as 1 | 2 | 3 })}>
+            <option value={1}>Normal (1×)</option><option value={2}>Scharf (2×)</option><option value={3}>Druck (3×)</option></select></label>
+          <label><span>Hintergrund</span><select value={img.inkOnly ? "ink" : "paper"} onChange={(e) => setImg({ ...img, inkOnly: e.target.value === "ink" })}>
+            <option value="paper">Mit Papier/PDF</option><option value="ink">Nur Mitschrift (transparent)</option></select></label>
+          {selected.length > 1 && <small>Jede Seite wird ein eigenes Bild – z. B. direkt an WhatsApp schicken. Wo Teilen nicht geht (PC), kommen mehrere Bilder als ZIP.</small>}
+        </div>}
 
         <footer className="xnts-psd__foot">
           {insertOptions && insertOptions.length > 0 && <label className="xnts-psd__insert">
