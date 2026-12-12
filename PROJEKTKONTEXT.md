@@ -58,6 +58,17 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.30 (Dezember 2026, Formelzeichen, Tabellen, Funktionsfenster, Faltung)
+
+- **√ und Σ per Halten:** Strich am Ende ca. 0,45 s ruhig halten → Wurzel (mit/ohne Haken) bzw. Summenzeichen werden zur perfekten Form (`recognizeFormula`/`formulaPts` in `src/shapeRecognition.ts`, kurzes violettes Aufleuchten). Ohne Abheben weiterziehen skaliert vom Anker aus (√: linker Startpunkt, Σ: obere linke Ecke); gespeichert beim Anheben als ein Undo-Schritt. Buchstaben/Ziffern (l, 1, V, Z, N, M, 2, L, ✓, W …) werden nicht ersetzt (Tests).
+- **Gerade Linien und Tabellen:** Automatisches Begradigen ab 45 px wie früher, aber nicht für Buchstaben (`looksLikeLetter`: kurz und frei in der Schrift, oder Querstrich des t). Striche, die eine gerade Linie berühren (Tabellen, Rahmen), werden immer begradigt. Gerade Linien (automatisch und per Halten) rasten nahe 0°/45°/90° (± 5°) exakt ein; ihre Enden rasten im Abstand von 10 Bildschirm-px an Ecken, auf Linien und auf die Länge paralleler Linien ein (`snapLineAngle`/`snapLineEnds` in `src/lineGeometry.ts`, Tests in `tests/lineGeometry.test.ts`). Fluchtende Linien werden nur noch verbunden, wenn beide schon gerade sind.
+- **Radierer:** genau ein Kreis (1 px, leicht gefüllt) unter der Stiftspitze, Durchmesser = Radierbereich mit Zoom. Behoben: der Größen-Vorschaukreis erschien bei jedem Werkzeugwechsel und blieb als zweiter Kreis stehen; direkt nach einem Größenwechsel wurde noch die alte Größe gezeichnet.
+- **Kariert wie Goodnotes:** 19 px (≈ 5 mm), Linien #D0D1D2, 1 px, alle gleich, bündig ab dem Rand (auch rechts), auch im PDF-Export. Dunkelmodus unverändert.
+- **Farbwähler:** „Eigene Farbe mischen“ ist ein eigener Spektrum-Wähler (Sättigung/Helligkeit + Farbton). Vorschau live, Loslassen schließt nicht; übernommen wird per Vorschaufeld, „Fertig“ oder Tippen außerhalb.
+- **Funktionsfenster:** liegt über der Zeichenebene, Zeigerereignisse bleiben darin (der Stift zeichnet dort nicht). Am Kopf verschieben, Ecke unten rechts = Größe (`plotDx/plotDy/plotW/plotH` am Textfeld, skaliert mit dem Zoom). Im Plot: ziehen = verschieben, zwei Finger oder ＋/− = zoomen (nur der Plot), Kurve antippen = Punkt (x | f(x)), Doppeltippen = zurücksetzen. Formel in der Legende antippen = bearbeiten, Farbpunkt = Kurve ein-/ausblenden. Der iPad-Touch-Handler der Seite ignoriert Gesten im Fenster.
+- **Faltung f ∗ g:** Knopf „f∗g“ im Funktionsfenster; zwei vorhandene oder eigene Funktionen, Bereich für τ einstellbar. (f∗g)(t) numerisch (Trapezregel, `convolve` in `src/mathExpression.ts`). Anzeige „Nur Ergebnis“ oder „Alle Kurven“ (f(τ), g(τ), g(t−τ), schraffierte Produktfläche, Ergebnis mit Markierung), optional zwei Plots übereinander; t-Regler.
+- Auf dem iPad zu prüfen: Halten bei normalem Schreibtempo (√), Grenzen 45/60/100 px für die eigene Schriftgröße, Fenstergesten mit Apple Pencil.
+
 ### Version 1.0.29 (Dezember 2026, Bilder skalieren, Bild-Export, Zoom, Weiß/Schwarz-Tinte)
 
 Abgestimmt mit der Vorlage „XNTS – Vorlage: Bilder skalieren, Bild-Export, Zoom, Weiß/Schwarz-Tinte“ (9. Dez.).
