@@ -24,7 +24,7 @@ import type { PenKind } from "./penTypes";
 import { extendCollinearLine, lineAngleDegrees, snapRadians, snapToAngle, straightLineSpan } from "./lineGeometry";
 import { adjustPressure, beautifyInk, createInkFilter, filterInk, fountainTaper, inkOutline, inkWidth, pencilLook, recognizePolyline, smoothStroke, trimHoldTail, type PolylineOptions } from "./inkEngine";
 import { straightenWire, tidyCircuit, type TidyItem } from "./circuitTidy";
-import { recognizeShape, stripEndHooks, type Shape } from "./shapeRecognition";
+import { formulaPts, looksLikeLetter, recognizeFormula, recognizeShape, stripEndHooks, type Shape } from "./shapeRecognition";
 import { canMerge, cropOf, mergeBlocks, MIN_PART, partOf, splitBlocks, suggestSplit, type Crop } from "./pageSplit";
 import { haloShadow, inkHalo, type InkMode } from "./inkContrast";
 import { scribbleCovers, scribbleCoversRect, scribbleInfo, shouldAttemptScribbleErase } from "./scribble";
@@ -42,6 +42,8 @@ const loadPdfJs = (): Promise<PdfJsModule> => {
 /* ───────── Typen & Konstanten ───────── */
 /** Textmarker-Deckkraft: Ebene auf hellem Papier (multiply) bzw. dunklem Papier (screen). Ein Wert für Bildschirm und PDF-Export. */
 const HL_OPACITY_LIGHT = 0.38, HL_OPACITY_DARK = 0.4;
+/** Karo-Raster (Vorlage „Kariert“): Kästchen ≈ 5 mm, Linienfarbe wie Goodnotes (Dunkelmodus unverändert) */
+const GRID_PX = 19, GRID_INK = (dark: boolean) => (dark ? "#334155" : "#D0D1D2");
 const PAGE_W = 794, MIN_GAP = 16, SPACE_STEP = 200, TAIL_GROW = 1200, MIN_Z = 0.25, MAX_Z = 8; // 25–800 %: feine Details beim Zeichnen (PDF-Raster bleibt bei 3× gedeckelt, Tinte bleibt scharf)
 type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "line" | "text" | "tape" | "laser" | "sticky" | "space";
 type TapeMode = "rechteck" | "gerade" | "drehung" | "freihand";
@@ -615,10 +617,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     catch { return "lasso"; }
   });
   // Gerade gezogene Linien und Leitungen beim Absetzen automatisch begradigen (ohne Lasso, ohne Halten)
-  const [autoStraighten, setAutoStraighten] = useState(() => { try { return localStorage.getItem("notizraum-auto-straighten") !== "false"; } catch { return true; } });
-  useEffect(() => { try { localStorage.setItem("notizraum-auto-straighten", String(autoStraighten)); } catch { /* preference still works for this session */ } }, [autoStraighten]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [labOpen, setLabOpen] = useState(false);
+  const [autoStraighten, setAutoStraighten] = useState(() => { try { return localStorage.getItem("notizraum-auto-straighten") !== "false"; } catch { return true; } });
+  useEffect(() => { try { localStorage.setItem("notizraum-auto-straighten", String(autoStraighten)); } catch { /* preference still works for this session */ } }, [autoStraighten]);
   const [smartShapesEnabled, setSmartShapesEnabled] = useState(() => { try { return localStorage.getItem("notizraum-smart-shapes") !== "false"; } catch { return true; } });
   const [circuitAssistEnabled, setCircuitAssistEnabled] = useState(() => { try { return localStorage.getItem("notizraum-circuit-assist") !== "false"; } catch { return true; } });
   const [scribbleEraseEnabled, setScribbleEraseEnabled] = useState(() => { try { return localStorage.getItem("notizraum-scribble-erase") !== "false"; } catch { return true; } });
@@ -787,7 +789,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const ringRect = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);               // Radierkreis zeigen, auch wenn das Stift-Werkzeug gewählt ist
   const eraseLast = useRef<{ x: number; y: number } | null>(null);  // letzte Radierposition (schnelle Bewegungen lückenlos radieren)
   const holdAnchor = useRef<{ x: number; y: number } | null>(null); // Bildschirmposition, an der der Stift gerade ruht
-  const snapInfo = useRef<{ line: boolean; x: number; y: number; base?: Pt[]; cx?: number; cy?: number; d0?: number; scale?: number } | null>(null); // Form wurde durch Halten geglättet; base/cx/cy/d0: Größe per Stiftabstand zur Formmitte
+  const snapInfo = useRef<{ line: boolean; x: number; y: number; base?: Pt[]; cx?: number; cy?: number; d0?: number; scale?: number; formula?: { kind: "sqrt" | "sigma"; hook: boolean; ax: number; ay: number } } | null>(null); // Form wurde durch Halten geglättet; base/cx/cy/d0: Größe per Stiftabstand zur Formmitte
   const endDrag = useRef<{ id: string; which: 0 | 1; orig: Stroke; fixed: { x: number; y: number }; snapped: boolean } | null>(null);
   const [angleSnap, setAngleSnap] = useState(() => { try { return localStorage.getItem("notizraum-angle-snap") === "true"; } catch { return false; } });
   const angleSnapRef = useRef(angleSnap); angleSnapRef.current = angleSnap;
@@ -1012,6 +1014,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const HOLD_CANCEL_MS = 120; // iPadOS hat den ruhenden Stift abgebrochen (pointercancel): schon so kurze Ruhe zählt als „Halten“
   const HOLD_RADIUS = 6;  // Bildschirm-px: so weit darf der Stift beim „Halten“ zittern
   const holdAt = useRef(0); // Zeitpunkt der letzten echten Bewegung (Bezugspunkt fürs Halten)
+  const snapPulseUntil = useRef(0); // √/Σ eingerastet: bis dahin leuchtet die Form kurz auf
   const cancelSmartHold = () => { if (smartHoldTimer.current) clearTimeout(smartHoldTimer.current); smartHoldTimer.current = undefined; };
   const armSmartHold = () => {
     if (!smartShapesEnabled) return;
@@ -1030,6 +1033,17 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       // Zittern am Strichende (Stift ruht) zählt nicht zur Form
       const steady = { ...current, pts: trimHoldTail(current.pts, (HOLD_RADIUS + 2) / zoomRef.current) };
       if (steady.pts.length < 3) return;
+      // Formelzeichen zuerst (√ vor Σ): perfekte Form, danach skaliert sie vom Anker aus mit dem Stift
+      const formula = recognizeFormula(steady.pts);
+      if (formula) {
+        const pts = formulaPts(formula.kind, formula.hook, formula.anchor, formula.pen, 8 / zoomRef.current).map((q) => ({ x: q.x, y: q.y, p: 0.5 }));
+        rawBeforeSmartSnap.current = current; cur.current = { ...current, pts, raw: true };
+        const anchor = holdAnchor.current ?? { x: 0, y: 0 };
+        snapInfo.current = { line: false, x: anchor.x, y: anchor.y, formula: { kind: formula.kind, hook: formula.hook, ax: formula.anchor.x, ay: formula.anchor.y } };
+        snapPulseUntil.current = performance.now() + 380; window.setTimeout(schedule, 400); // kurzes Aufleuchten beim Einrasten
+        flash(formula.kind === "sqrt" ? "√ erkannt · weiterziehen: nach rechts = längerer Überstrich, nach oben/unten = Höhe" : "Σ erkannt · weiterziehen ändert Breite und Höhe");
+        schedule(); return;
+      }
       const clean = perfectStroke(steady);
       if (!clean) return;
       const isLine = clean.pts.length === 2 || (hasArrow(clean.lineStyle) && clean.pts.length === 5);
@@ -1407,6 +1421,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   };
   const eraseR = () => 6 + eraserSize * 3; // eigene Radierergröße, unabhängig von der Stiftbreite
   const eraserPreviewUntil = useRef(0); // bis wann der Vorschau-Kreis nach einer Größenänderung angezeigt wird
+  const previewShown = useRef(false); // steht der Vorschau-Kreis gerade auf der Zeichenebene?
   const draw = useCallback(() => {
     const cv = cvRef.current, sc = scRef.current;
     if (!cv || !sc) return;
@@ -1429,7 +1444,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const shiftX = sc.scrollLeft - left, shiftY = sc.scrollTop - top0;
     const viewKey = `${Math.round(cw * dpr)}x${Math.round(ch * dpr)}|${left},${top0}|${sc.scrollLeft},${sc.scrollTop}|${z}|${offX()}|${paperDark}|${tool}`;
     const fastErase = eraseFast.current && !lv && !cur.current && !xf.current && !drag.current && !sel.current.size && !paperDark && !lasso.current
-      && lastFullKey.current === viewKey && lastFullBlocks.current === blocksRef.current && cv.width === Math.round(cw * dpr) && performance.now() >= eraserPreviewUntil.current;
+      && lastFullKey.current === viewKey && lastFullBlocks.current === blocksRef.current && cv.width === Math.round(cw * dpr) && performance.now() >= eraserPreviewUntil.current
+      && !previewShown.current; // steht noch ein Vorschau-Kreis auf der Ebene, erst einmal komplett neu zeichnen (sonst blieb er als zweiter Kreis stehen)
     eraseFast.current = false;
     if (fastErase) {
       const r = eraseR(), pad = 3 / z, hv = (tool === "eraser" || eraserHover.current) ? hover.current : null;
@@ -1452,7 +1468,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       const one = (s: Stroke) => { if (!near(s)) return; if (s.tool === "highlighter") { if (hl) paint(hl, s, 0, 0, s.color, true, true, 1); } else paintAdaptive(ctx, s); };
       strokes.current.forEach(one);
       ctx.restore(); hl?.restore();
-      if (hv) { ctx.setLineDash([]); ctx.strokeStyle = "#64748b"; ctx.lineWidth = 1 / z; ctx.beginPath(); ctx.arc(hv.x, hv.y, r, 0, 7); ctx.stroke(); ringRect.current = { x0: hv.x - r - 2 / z, y0: hv.y - r - 2 / z, x1: hv.x + r + 2 / z, y1: hv.y + r + 2 / z }; }
+      if (hv) { ctx.setLineDash([]); ctx.fillStyle = "rgba(100,116,139,.08)"; ctx.strokeStyle = "rgba(100,116,139,.9)"; ctx.lineWidth = 1 / z; ctx.beginPath(); ctx.arc(hv.x, hv.y, r, 0, 7); ctx.fill(); ctx.stroke(); ringRect.current = { x0: hv.x - r - 2 / z, y0: hv.y - r - 2 / z, x1: hv.x + r + 2 / z, y1: hv.y + r + 2 / z }; }
       else ringRect.current = null;
       return;
     }
@@ -1528,7 +1544,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       const base = !live.raw && !live.tape && !snapInfo.current ? inkFinish(live.pts, true) : live.pts;
       const pred = predicted.current, withPred = pred && pred.length && live.tool === "pen" && !snapInfo.current ? base.concat(pred) : base;
       const shown = withPred === live.pts ? live : { ...live, pts: withPred };
-      if (shown.tool === "highlighter") paintHl(shown); else paintAdaptive(ctx, shown);
+      if (shown.tool === "highlighter") paintHl(shown);
+      else if (performance.now() < snapPulseUntil.current) { ctx.save(); ctx.shadowColor = "rgba(87,56,223,.55)"; ctx.shadowBlur = 14; paintAdaptive(ctx, shown); ctx.restore(); }
+      else paintAdaptive(ctx, shown);
     }
     for (const t of textFields.current) if (sel.current.has(t.id)) {
       const r = textRect(liveText(t));
@@ -1568,12 +1586,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         ctx.restore();
       }
     }
-    const previewOn = tool === "eraser" && performance.now() < eraserPreviewUntil.current;
-    if (previewOn) { // Größe gerade geändert: Vorschau-Kreis gut sichtbar in der Mitte der Ansicht (Maus/Stift ist auf der Leiste)
-      const vx = ((lv ? -lv.x : sc.scrollLeft - offX()) + w / 2) / z, vy = (vt + h / 2) / z, r = eraseR();
-      ctx.setLineDash([]); ctx.fillStyle = "rgba(100,116,139,.14)"; ctx.strokeStyle = "#64748b"; ctx.lineWidth = 1.5 / z;
-      ctx.beginPath(); ctx.arc(vx, vy, r, 0, 7); ctx.fill(); ctx.stroke();
-    } else if ((tool === "eraser" || eraserHover.current) && hover.current) { ctx.setLineDash([]); ctx.strokeStyle = "#64748b"; ctx.beginPath(); ctx.arc(hover.current.x, hover.current.y, eraseR(), 0, 7); ctx.stroke(); }
+    // Genau EIN Radierer-Kreis: unter der Stiftspitze (schwebend oder radierend) – oder, nur direkt nach einer Größenänderung
+    // und solange der Stift nicht über der Fläche ist, als Vorschau in der Bildmitte. Radius = echter Radierbereich (Seiten-
+    // einheiten, mit dem Zoom skaliert), Linie 1 Bildschirm-px.
+    const ringAt = (tool === "eraser" || eraserHover.current) ? hover.current : null;
+    const previewOn = !ringAt && tool === "eraser" && performance.now() < eraserPreviewUntil.current;
+    const ringC = ringAt ?? (previewOn ? { x: ((lv ? -lv.x : sc.scrollLeft - offX()) + w / 2) / z, y: (vt + h / 2) / z } : null);
+    if (ringC) { ctx.setLineDash([]); ctx.fillStyle = "rgba(100,116,139,.08)"; ctx.strokeStyle = "rgba(100,116,139,.9)"; ctx.lineWidth = 1 / z; ctx.beginPath(); ctx.arc(ringC.x, ringC.y, eraseR(), 0, 7); ctx.fill(); ctx.stroke(); }
+    previewShown.current = previewOn;
     ringRect.current = (tool === "eraser" || eraserHover.current) && hover.current ? { x0: hover.current.x - eraseR() - 2 / z, y0: hover.current.y - eraseR() - 2 / z, x1: hover.current.x + eraseR() + 2 / z, y1: hover.current.y + eraseR() + 2 / z } : null;
     ctx.restore();
     lastFullKey.current = viewKey; lastFullBlocks.current = blocksRef.current;
@@ -1588,10 +1608,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const eraserSizeMounted = useRef(false);
   useEffect(() => {
     if (!eraserSizeMounted.current) { eraserSizeMounted.current = true; return; }
+    if (raf.current) { cancelAnimationFrame(raf.current); raf.current = 0; } // ein noch wartendes Bild würde mit der alten Größe zeichnen
     eraserPreviewUntil.current = performance.now() + 1200; schedule();
     const t = window.setTimeout(schedule, 1250);
     return () => window.clearTimeout(t);
-  }, [eraserSize, schedule]);
+    // nur bei echter Größenänderung – früher hing der Effekt auch an `schedule` und zeigte den Kreis bei jedem Werkzeugwechsel
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eraserSize]);
   useEffect(() => {
     const sc = scRef.current!, ro = new ResizeObserver(schedule);
     ro.observe(sc); sc.addEventListener("scroll", schedule, { passive: true });
@@ -1793,7 +1816,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   };
 
   const connectLineExtension = (incoming: Stroke): Stroke | null => {
-    if (!smartShapesEnabled || incoming.tool !== "pen" || hasArrow(incoming.lineStyle)) return incoming;
+    // Nur schon gerade Linien (automatisch oder per Halten begradigt, Linienwerkzeug) – ein Buchstabe wird so nie mitbegradigt
+    if (!smartShapesEnabled || incoming.tool !== "pen" || hasArrow(incoming.lineStyle) || !incoming.raw) return incoming;
     const z = zoomRef.current;
     // Nur fluchtende Linien (≤ 2,5°, ≤ 4 px neben der Achse) verbinden – sonst bleibt der gezeichnete Winkel unverändert.
     // Mindestlänge wie beim automatischen Begradigen (45 px): kurze Handschrift-Striche („1“, „l“, „i“, Bruchstrich)
@@ -1801,7 +1825,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const options = { maxGap: 16 / z, alignmentTolerance: 4 / z, minExtension: 6 / z, minLength: 45 / z };
     let match: { stroke: Stroke; extension: NonNullable<ReturnType<typeof extendCollinearLine>> } | null = null;
     for (const existing of strokes.current) {
-      if (existing.id === incoming.id || existing.blockId !== incoming.blockId || existing.tool !== "pen" || hasArrow(existing.lineStyle)) continue;
+      if (existing.id === incoming.id || existing.blockId !== incoming.blockId || existing.tool !== "pen" || hasArrow(existing.lineStyle) || !existing.raw) continue; // Freihand-Schrift wird nie mitbegradigt
       if ((existing.lineStyle ?? "solid") !== (incoming.lineStyle ?? "solid")) continue;
       const extension = extendCollinearLine(existing.pts, incoming.pts, options);
       if (extension && (!match || extension.gap < match.extension.gap)) match = { stroke: existing, extension };
@@ -2345,6 +2369,15 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             }
             continue;
           }
+          if (si.formula) { // √ / Σ: Anker bleibt fest, der Stift bestimmt Breite und Höhe
+            if (far > HOLD_RADIUS) {
+              const c = cur.current, top = topsRef.current[c.blockId] ?? 0, f = si.formula;
+              const pts = formulaPts(f.kind, f.hook, { x: f.ax, y: f.ay }, { x: d.x, y: d.y - top }, 8 / zoomRef.current).map((q) => ({ x: q.x, y: q.y, p: 0.5 }));
+              cur.current = { ...c, pts };
+              growTail(top + Math.max(...pts.map((q) => q.y)));
+            }
+            continue;
+          }
           // Form: solange der Stift unten bleibt, skaliert sie um ihre Mitte – näher zur Mitte = kleiner, weiter weg = größer
           if (far > HOLD_RADIUS && si.base && si.d0 && si.cx !== undefined && si.cy !== undefined) {
             const c = cur.current, top = topsRef.current[c.blockId] ?? 0;
@@ -2469,13 +2502,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           bump(); schedule(); return;
         }
       }
-      // Automatisch begradigen: nur eindeutig gerade, ausreichend lange Striche (Handschrift bleibt unberührt).
-      // Start, Ende und Winkel bleiben wie gezeichnet. Der Freihandstrich wird als eigener Undo-Schritt abgelegt.
+      // Automatisch begradigen: nur eindeutig gerade, lange Striche, die nicht wie ein Buchstabe aussehen (l, t, 1, I –
+      // zu kurz oder mitten in Handschrift). Start, Ende und Winkel bleiben wie gezeichnet. Der Freihandstrich wird als eigener Undo-Schritt abgelegt.
       let auto: Stroke | null = null;
       if (autoStraighten && smartShapesEnabled && finalStroke.tool === "pen" && !finalStroke.raw && finalStroke.pts.length > 2) {
         const z = zoomRef.current, P = finalStroke.pts;
-        if (straightLineSpan(P, 45 / z)) auto = { ...finalStroke, pts: shapePts("line", P[0], P[P.length - 1]).map((q, i) => ({ ...q, p: i ? P[P.length - 1].p : P[0].p })), raw: true, auto: true };
-        else {
+        const writing = () => strokes.current.filter((o) => o.blockId === finalStroke.blockId && o.id !== finalStroke.id && o.tool === "pen" && !o.raw && !o.tape).map(bbox);
+        if (straightLineSpan(P, 60 / z) && !looksLikeLetter(P, writing(), 1 / z)) auto = { ...finalStroke, pts: shapePts("line", P[0], P[P.length - 1]).map((q, i) => ({ ...q, p: i ? P[P.length - 1].p : P[0].p })), raw: true, auto: true };
+        else if (!straightLineSpan(P, 60 / z)) {
           let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
           for (const q of P) { x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
           // Leitung mit Knicken – automatisch nur bei klarem Schaltbild-Charakter: höchstens 4 lange, waagerechte/senkrechte Stücke.
@@ -3271,9 +3305,15 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         }
         return;
       }
-      ctx.strokeStyle = tpl === "lined" ? "#cbd5e1" : "#e2e8f0"; ctx.lineWidth = 1; ctx.beginPath();
-      for (let y = top + (tpl === "lined" ? 23 : 0); y <= top + h; y += 24) { ctx.moveTo(0, y + 0.5); ctx.lineTo(PAGE_W, y + 0.5); }
-      if (tpl === "grid") for (let x = 0; x <= PAGE_W; x += 24) { ctx.moveTo(x + 0.5, top); ctx.lineTo(x + 0.5, top + h); }
+      if (tpl === "grid") { // wie auf dem Bildschirm: 19-px-Karos, #D0D1D2, 1 px, auch am rechten Rand
+        ctx.strokeStyle = GRID_INK(false); ctx.lineWidth = 1; ctx.beginPath();
+        for (let y = top; y <= top + h; y += GRID_PX) { ctx.moveTo(0, y + 0.5); ctx.lineTo(PAGE_W, y + 0.5); }
+        for (let x = 0; x <= PAGE_W; x += GRID_PX) { ctx.moveTo(x + 0.5, top); ctx.lineTo(x + 0.5, top + h); }
+        ctx.moveTo(PAGE_W - 0.5, top); ctx.lineTo(PAGE_W - 0.5, top + h);
+        ctx.stroke(); return;
+      }
+      ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 1; ctx.beginPath();
+      for (let y = top + 23; y <= top + h; y += 24) { ctx.moveTo(0, y + 0.5); ctx.lineTo(PAGE_W, y + 0.5); }
       ctx.stroke();
     };
     const tile = async (cv: HTMLCanvasElement, i: number, S: number, thumb = false, inkOnly = false) => { // inkOnly: nur Mitschrift, ohne Papier/PDF (durchsichtig)
@@ -3696,7 +3736,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   /* ───── UI ───── */
   const tplStyle: React.CSSProperties =
     tpl === "lined" ? { backgroundImage: `linear-gradient(${paperDark ? "#334155" : "#cbd5e1"} 1px, transparent 1px)`, backgroundSize: "100% 24px", backgroundPosition: "0 23px" }
-    : tpl === "grid" ? { backgroundImage: `linear-gradient(${paperDark ? "#334155" : "#e2e8f0"} 1px, transparent 1px), linear-gradient(90deg, ${paperDark ? "#334155" : "#e2e8f0"} 1px, transparent 1px)`, backgroundSize: "24px 24px" }
+    // Kariert wie Goodnotes: 19 px ≈ 5 mm (bei 100 % auf ganzen Pixeln → scharf), alle Linien gleich hellgrau #D0D1D2, 1 px,
+    // bündig ab dem Seitenrand; die letzte Ebene zieht die Linie auch am rechten Rand
+    : tpl === "grid" ? { backgroundImage: `linear-gradient(90deg, transparent calc(100% - 1px), ${GRID_INK(paperDark)} calc(100% - 1px)), linear-gradient(${GRID_INK(paperDark)} 1px, transparent 1px), linear-gradient(90deg, ${GRID_INK(paperDark)} 1px, transparent 1px)`, backgroundSize: `100% 100%, ${GRID_PX}px ${GRID_PX}px, ${GRID_PX}px ${GRID_PX}px`, backgroundRepeat: "no-repeat, repeat, repeat" }
     : tpl === "dots" ? { backgroundImage: `radial-gradient(circle, ${paperDark ? "#475569" : "#cbd5e1"} 1px, transparent 1.2px)`, backgroundSize: "24px 24px", backgroundPosition: "12px 12px" }
     : {};
   const btn = (on: boolean) => `px-2.5 py-1.5 rounded-lg text-sm transition select-none ${on ? "bg-slate-900 text-white" : "hover:bg-slate-200 text-slate-700"}`;
@@ -3918,7 +3960,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       </div>
       <CtxSep />
       <div className="xnts-ctx__group" role="group" aria-label="Radierergröße">
-        {([["klein", 1.5], ["mittel", 2.5], ["groß", 5]] as const).map(([l, v]) => sizeDot(v, Math.abs(eraserSize - v) < 0.01, `Radierergröße ${l}`, () => { setEraserSize(v); eraserPreviewUntil.current = performance.now() + 1200; schedule(); window.setTimeout(schedule, 1250); }, true))}
+        {([["klein", 1.5], ["mittel", 2.5], ["groß", 5]] as const).map(([l, v]) => sizeDot(v, Math.abs(eraserSize - v) < 0.01, `Radierergröße ${l}`, () => setEraserSize(v), true) /* Vorschau zeigt der Effekt auf eraserSize – hier direkt gezeichnet hätte noch die alte Größe */)}
         {slider(eraserSize, setEraserSize, "Radierergröße frei einstellen", (v) => `${Math.round((6 + v * 3) * 2)} px`) /* echter Durchmesser des Radierkreises (eraseR) */}
       </div>
       <CtxSep />
@@ -3993,7 +4035,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     else setTool(t);
   };
   const focusIcon = <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>;
-  const penHint = smartShapesEnabled ? "Gerade Linien werden beim Absetzen begradigt · Strich-Ende 0,5 s halten = Form glätten / Winkel ändern" : "Automatisches Glätten und Verbinden deaktiviert";
+  const penHint = smartShapesEnabled ? "Lange gerade Linien werden beim Absetzen begradigt (Buchstaben wie l, t bleiben) · Strich-Ende 0,5 s halten = Form, √ oder Σ glätten" : "Automatisches Glätten und Verbinden deaktiviert";
   const lassoHint = "Linie antippen · Endpunkt ziehen = Winkel ändern · ↻ dreht die Auswahl · Bild antippen oder umfahren → an den Ecken größer/kleiner ziehen";
 
   return (
@@ -4463,7 +4505,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 {[...PEN_STROKE_STYLES, ...LINE_STYLES.filter((l) => !PEN_STROKE_STYLES.some((p) => p.id === l.id))].map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
               </select>
               <label className="notiz-check-row"><input type="checkbox" checked={smartShapesEnabled} onChange={(e) => setSmartShapesEnabled(e.target.checked)} /><span><strong>Smart Shapes</strong><small>Linien, Rechtecke, Dreiecke und Kreise beim Halten (0,5 s) glätten – Start, Ende und Winkel bleiben erhalten. Nur exakt fluchtende Linien (≤ 2,5°) werden automatisch verlängert; ein Hinweis zeigt das an.</small></span></label>
-              <label className="notiz-check-row"><input type="checkbox" checked={autoStraighten} disabled={!smartShapesEnabled} onChange={(e) => setAutoStraighten(e.target.checked)} /><span><strong>Linien automatisch begradigen</strong><small>Gerade gezogene Linien und Leitungen mit Knicken werden beim Absetzen sofort begradigt – ohne Lasso und ohne Halten. Winkel, Start und Ende bleiben erhalten; kurze Striche und Handschrift bleiben unverändert. „Rückgängig“ stellt den Freihandstrich wieder her.</small></span></label>
+              <label className="notiz-check-row"><input type="checkbox" checked={autoStraighten} disabled={!smartShapesEnabled} onChange={(e) => setAutoStraighten(e.target.checked)} /><span><strong>Linien automatisch begradigen</strong><small>Gerade gezogene Linien und Leitungen mit Knicken werden beim Absetzen sofort begradigt – ohne Lasso und ohne Halten. Winkel, Start und Ende bleiben erhalten. Buchstaben wie l, t, 1 oder I (kurze Striche und Striche mitten in Handschrift) bleiben unverändert. „Rückgängig“ stellt den Freihandstrich wieder her.</small></span></label>
               <label className="notiz-check-row"><input type="checkbox" checked={circuitAssistEnabled} onChange={(e) => setCircuitAssistEnabled(e.target.checked)} /><span><strong>Schaltbild-Hilfe</strong><small>Mit dem Lasso eine Skizze auswählen und „Schaltbild erkennen &amp; glätten“ wählen. Gerade Leitungen, Knoten und einfache Grundformen werden lokal ausgerichtet; Beschriftungen aus PDF-Bildern werden nicht gelesen.</small></span></label>
               <label className="notiz-check-row"><input type="checkbox" checked={angleSnap} onChange={(e) => setAngleSnap(e.target.checked)} /><span><strong>15°-Raster</strong><small>Nur wenn eingeschaltet (oder mit gedrückter Umschalttaste) rasten Linien, Endpunkte und Drehungen in 15°-Schritten ein.</small></span></label>
               <p>Winkel ändern: Lasso wählen, Linie antippen und einen der violetten Endpunkte ziehen. Für eine Skizze mehrere Striche mit dem Lasso umfahren. Gedruckte PDF-Schaltbilder und handschriftliche Bauteilwerte brauchen noch Bild- und Texterkennung.</p>

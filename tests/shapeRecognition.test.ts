@@ -2,7 +2,7 @@
 // Ausführen: pnpm test
 import test from "node:test";
 import assert from "node:assert/strict";
-import { closedCornerCount, recognizeShape, stripEndHooks } from "../src/shapeRecognition.ts";
+import { closedCornerCount, formulaPts, looksLikeLetter, recognizeFormula, recognizeShape, stripEndHooks, type Box } from "../src/shapeRecognition.ts";
 
 type P = { x: number; y: number; p: number };
 /** Kleiner, wiederholbarer Zufallsgenerator – gleiche Eingabe bei jedem Lauf. */
@@ -103,4 +103,86 @@ test("stripEndHooks: gerade Linie ohne Haken und geschlossene Formen bleiben unv
   assert.equal(stripEndHooks(plain), plain);
   const box = polygon([[100, 100], [300, 100], [300, 220], [100, 220]]);
   assert.equal(stripEndHooks(box), box);
+});
+
+/* ───────── Formelzeichen per Halten: √ und Σ ───────── */
+/** Handgezeichneter Linienzug durch die Eckpunkte, dicht abgetastet, leicht zittrig. */
+const pen = (corners: [number, number][], { step = 1.5, jitter = 0.8, seed = 3, scale = 1 } = {}): P[] => {
+  const r = rng(seed), out: P[] = [];
+  for (let k = 1; k < corners.length; k++) {
+    const [a, b] = [corners[k - 1], corners[k]], n = Math.max(2, Math.round((Math.hypot(b[0] - a[0], b[1] - a[1]) * scale) / step));
+    for (let i = k > 1 ? 1 : 0; i <= n; i++) out.push({ x: (a[0] + ((b[0] - a[0]) * i) / n) * scale + r() * jitter, y: (a[1] + ((b[1] - a[1]) * i) / n) * scale + r() * jitter, p: 0.5 });
+  }
+  return out;
+};
+const SQRT_HOOK: [number, number][] = [[0, 30], [6, 26], [16, 50], [30, 0], [90, 0]];
+const SQRT_PLAIN: [number, number][] = [[4, 24], [14, 50], [28, 0], [80, 0]];
+const SIGMA: [number, number][] = [[40, 0], [0, 0], [22, 25], [0, 50], [42, 50]];
+
+test("recognizeFormula: Wurzel mit und ohne Haken, auch klein, groß und zittrig", () => {
+  for (const scale of [0.5, 1, 2.5]) for (const seed of [1, 2, 3]) {
+    const a = recognizeFormula(pen(SQRT_HOOK, { scale, seed, jitter: 0.6 * scale }));
+    assert.equal(a?.kind, "sqrt", `mit Haken, Maßstab ${scale}, seed ${seed}`);
+    assert.equal(a?.hook, true);
+    const b = recognizeFormula(pen(SQRT_PLAIN, { scale, seed, jitter: 0.6 * scale }));
+    assert.equal(b?.kind, "sqrt", `ohne Haken, Maßstab ${scale}, seed ${seed}`);
+    assert.equal(b?.hook, false);
+  }
+});
+
+test("recognizeFormula: Summenzeichen", () => {
+  for (const scale of [0.6, 1, 2]) for (const seed of [4, 5]) assert.equal(recognizeFormula(pen(SIGMA, { scale, seed, jitter: 0.6 * scale }))?.kind, "sigma", `Maßstab ${scale}`);
+  assert.equal(recognizeFormula(pen([[40, 0], [0, 0], [30, 25], [2, 52], [38, 49]]))?.kind, "sigma", "etwas schief gezeichnet");
+});
+
+test("recognizeFormula: Buchstaben, Ziffern und Linien werden NICHT ersetzt", () => {
+  const cases: Record<string, [number, number][]> = {
+    l: [[0, 0], [1, 40]], "1": [[0, 8], [8, 0], [8, 40]], V: [[0, 0], [12, 40], [24, 0]], "V mit Strich": [[0, 0], [12, 40], [24, 0], [26, 6]],
+    Z: [[0, 0], [30, 0], [0, 40], [30, 40]], N: [[0, 40], [0, 0], [25, 40], [25, 0]], M: [[0, 40], [0, 0], [12, 25], [24, 0], [24, 40]],
+    "2": [[0, 8], [10, 0], [22, 6], [0, 40], [24, 40]], L: [[0, 0], [0, 40], [24, 40]], "Haken ✓": [[0, 20], [10, 35], [35, 0]],
+    "<": [[30, 0], [0, 20], [30, 40]], "Bruchstrich": [[0, 0], [80, 1]], W: [[0, 0], [8, 40], [16, 10], [24, 40], [32, 0]],
+  };
+  for (const [name, c] of Object.entries(cases)) assert.equal(recognizeFormula(pen(c)), null, name);
+});
+
+test("formulaPts: Wurzel skaliert vom Anker aus – Höhe aus dem Abstand nach oben, Überstrich aus der x-Position", () => {
+  const A = { x: 100, y: 200 };
+  const small = formulaPts("sqrt", true, A, { x: 180, y: 200 - 0.55 * 40 }), big = formulaPts("sqrt", true, A, { x: 300, y: 200 - 0.55 * 80 });
+  assert.deepEqual(small[0], A); assert.deepEqual(big[0], A); // Anker bleibt fest
+  assert.ok(Math.abs((small[2].y - small[3].y) - 40) < 1e-9 && Math.abs((big[2].y - big[3].y) - 80) < 1e-9, "Höhe folgt dem Stift");
+  assert.equal(small[small.length - 1].x, 180); assert.equal(big[big.length - 1].x, 300); // Überstrich bis zum Stift
+  assert.ok(Math.abs((big[1].x - A.x) / (small[1].x - A.x) - 2) < 1e-9, "Haken skaliert mit (gleiche Proportionen)");
+  const flat = formulaPts("sqrt", false, A, { x: 90, y: 260 }); // Stift links unterhalb: Mindestgröße, Überstrich nie rückwärts
+  assert.ok(flat[flat.length - 1].x > flat[flat.length - 2].x);
+});
+
+test("formulaPts: Summe – obere linke Ecke fest, Stift = untere rechte Ecke", () => {
+  const s = formulaPts("sigma", false, { x: 10, y: 20 }, { x: 70, y: 100 });
+  assert.deepEqual(s, [{ x: 70, y: 20 }, { x: 10, y: 20 }, { x: 43, y: 60 }, { x: 10, y: 100 }, { x: 70, y: 100 }]);
+});
+
+/* ───────── Automatisches Begradigen: Buchstaben bleiben ───────── */
+const boxOf = (ps: P[]): Box => ({ x0: Math.min(...ps.map((p) => p.x)), y0: Math.min(...ps.map((p) => p.y)), x1: Math.max(...ps.map((p) => p.x)), y1: Math.max(...ps.map((p) => p.y)) });
+test("looksLikeLetter: l, t, 1, I und Querstriche bleiben Handschrift", () => {
+  assert.equal(looksLikeLetter(pen([[0, 0], [1, 45]]), []), true, "l (45 px)");
+  assert.equal(looksLikeLetter(pen([[0, 0], [1, 90]]), []), true, "großes l (90 px)");
+  assert.equal(looksLikeLetter(pen([[0, 0], [40, 0]]), []), true, "Querstrich/Bindestrich (40 px)");
+  // t: Querstrich (70 px) kreuzt den Stamm
+  const stem = pen([[35, 0], [36, 70], [44, 74]]);
+  assert.equal(looksLikeLetter(pen([[0, 20], [70, 21]]), [boxOf(stem)]), true, "Querstrich vom t");
+  // l mitten im Wort: Nachbarbuchstaben direkt daneben
+  const word = [pen([[0, 80], [10, 70], [20, 80], [10, 90], [0, 80]]), pen([[150, 80], [160, 70], [170, 80]])].map(boxOf);
+  assert.equal(looksLikeLetter(pen([[130, 0], [131, 110]]), word, 1), true, "langes l neben Buchstaben");
+  // herausgezoomt (unit = 1/Zoom): ein l von 30 Einheiten ist bei 41 % nur 12 px lang
+  assert.equal(looksLikeLetter(pen([[0, 0], [0, 150]]), [], 1 / 0.41), true, "l herausgezoomt");
+});
+test("looksLikeLetter: gemeinte Linien werden begradigt", () => {
+  assert.equal(looksLikeLetter(pen([[0, 0], [200, 2]]), []), false, "lange Linie");
+  assert.equal(looksLikeLetter(pen([[0, 0], [2, 160]]), []), false, "lange senkrechte Linie");
+  const text = [pen([[0, 0], [10, 20], [20, 0]]), pen([[30, 0], [40, 20], [50, 0]])].map(boxOf);
+  assert.equal(looksLikeLetter(pen([[0, 30], [120, 31]]), text), false, "Unterstreichung unter Text");
+  const num = pen([[30, 0], [40, 20]]), den = pen([[30, 50], [40, 70]]);
+  assert.equal(looksLikeLetter(pen([[0, 35], [90, 35]]), [boxOf(num), boxOf(den)]), false, "Bruchstrich zwischen Zähler und Nenner");
+  const wire = pen([[100, -50], [100, 250]]); // lange Leitung kreuzt → keine Handschrift
+  assert.equal(looksLikeLetter(pen([[0, 40], [200, 40]]), [boxOf(wire)]), false, "Linie kreuzt eine lange Leitung");
 });

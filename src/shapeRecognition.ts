@@ -122,3 +122,113 @@ export const stripEndHooks = <T extends { x: number; y: number }>(pts: T[]): T[]
   if (idx.length >= 3 && seg(idx.length - 2) < hook) idx.pop();
   return idx[0] === 0 && idx[idx.length - 1] === n - 1 ? pts : pts.slice(idx[0], idx[idx.length - 1] + 1);
 };
+
+/* ───────── Formelzeichen per Halten: Wurzel √ und Summe Σ ───────── */
+export type FormulaMatch = { kind: "sqrt"; hook: boolean; anchor: P; pen: P } | { kind: "sigma"; hook: false; anchor: P; pen: P };
+
+/** Richtung eines Teilstücks in Grad (Bildschirm: y nach unten → positive Winkel zeigen nach unten). */
+const dirDeg = (a: P, b: P) => (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+const inRange = (v: number, lo: number, hi: number) => v >= lo && v <= hi;
+
+/**
+ * Erkennt ein gezeichnetes Wurzel- oder Summenzeichen. Der Strich wird mit Douglas-Peucker auf seine Eckpunkte reduziert,
+ * fast gleich gerichtete Nachbarstücke werden zusammengefasst, dann werden Anzahl, Richtung und Längen der Teilstücke geprüft.
+ * Im Zweifel null – lieber nichts ersetzen als falsch ersetzen.
+ * - √: (kleiner Haken nach rechts oben) → steil nach unten → lang nach rechts oben → waagerecht nach rechts.
+ * - Σ: waagerecht nach links → schräg nach rechts unten zur Mitte → schräg nach links unten → waagerecht nach rechts.
+ * anchor = Ankerpunkt (√: Startpunkt links unten, Σ: obere linke Ecke), pen = Strichende (dort hält der Stift).
+ */
+export const recognizeFormula = (pts: P[]): FormulaMatch | null => {
+  if (pts.length < 5) return null;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
+  const w = x1 - x0, h = y1 - y0, diag = Math.hypot(w, h);
+  if (diag < 14) return null;
+  let v = simplifyPoints(pts, Math.max(1.5, diag * 0.055));
+  // fast gleich gerichtete Nachbarstücke (< 22°) zusammenfassen
+  for (let changed = true; changed && v.length > 2; ) {
+    changed = false;
+    for (let i = 1; i < v.length - 1; i++) {
+      let d = Math.abs(dirDeg(v[i - 1], v[i]) - dirDeg(v[i], v[i + 1])); if (d > 180) d = 360 - d;
+      if (d < 22) { v = [...v.slice(0, i), ...v.slice(i + 1)]; changed = true; break; }
+    }
+  }
+  const len = (a: P, b: P) => Math.hypot(b.x - a.x, b.y - a.y);
+  // winziges Endstück (Abheben/Halten) ignorieren
+  if (v.length > 3 && len(v[v.length - 2], v[v.length - 1]) < diag * 0.05) v = v.slice(0, -1);
+  const segs = v.slice(1).map((b, i) => ({ a: v[i], b, deg: dirDeg(v[i], b), len: len(v[i], b) }));
+
+  // √ – mit oder ohne kleinen Haken
+  const sqrt = (s: typeof segs, hook: boolean): FormulaMatch | null => {
+    const [down, up, over] = hook ? s.slice(1) : s;
+    if (!inRange(down.deg, 40, 110) || !inRange(up.deg, -88, -28) || !inRange(over.deg, -20, 20)) return null;
+    const downH = down.b.y - down.a.y, upH = up.a.y - up.b.y;
+    if (downH < diag * 0.08 || upH < downH * 1.25) return null; // der Aufstrich reicht deutlich höher hinauf als der Abstrich
+    if (over.len < upH * 0.25) return null; // erkennbarer Überstrich
+    if (Math.abs(over.a.y - y0) > h * 0.2) return null; // Überstrich liegt oben
+    if (down.b.y < y1 - h * 0.2) return null; // Spitze unten
+    if (hook) {
+      const k = s[0];
+      if (!inRange(k.deg, -85, -5) || k.len > down.len * 0.75 || k.len < down.len * 0.06) return null;
+    }
+    return { kind: "sqrt", hook, anchor: s[0].a, pen: over.b };
+  };
+  if (segs.length === 4) { const m = sqrt(segs, true); if (m) return m; }
+  if (segs.length === 3) { const m = sqrt(segs, false); if (m) return m; }
+
+  // Σ
+  if (segs.length === 4) {
+    const [top, d1, d2, bot] = segs;
+    if (Math.abs(top.deg) < 155 || !inRange(d1.deg, 15, 80) || !inRange(d2.deg, 100, 165) || !inRange(bot.deg, -25, 25)) return null;
+    const h1 = d1.b.y - d1.a.y, h2 = d2.b.y - d2.a.y;
+    if (h1 < h * 0.2 || h2 < h * 0.2 || h1 / h2 > 2.5 || h2 / h1 > 2.5) return null;
+    if (top.len / bot.len > 2.8 || bot.len / top.len > 2.8) return null;
+    if (d1.b.x - top.b.x < w * 0.2 || Math.abs(d2.b.x - top.b.x) > w * 0.35) return null; // Mitte rechts, unten wieder links
+    return { kind: "sigma", hook: false, anchor: top.b, pen: bot.b };
+  }
+  return null;
+};
+
+/**
+ * Perfekte Form zu einem erkannten Zeichen. anchor bleibt fest, pen bestimmt die Größe (live beim Weiterziehen):
+ * √: Höhe aus dem senkrechten Abstand Anker → Stift, Länge des Überstrichs aus der Stift-x-Position; der Haken skaliert mit.
+ * Σ: obere linke Ecke = Anker, Stift = untere rechte Ecke (Breite und Höhe frei).
+ */
+export const formulaPts = (kind: "sqrt" | "sigma", hook: boolean, anchor: P, pen: P, minSize = 8): P[] => {
+  const A = anchor;
+  if (kind === "sigma") {
+    const R = Math.max(pen.x, A.x + minSize), B = Math.max(pen.y, A.y + minSize), W = R - A.x, H = B - A.y;
+    return [{ x: R, y: A.y }, { x: A.x, y: A.y }, { x: A.x + 0.55 * W, y: A.y + 0.5 * H }, { x: A.x, y: B }, { x: R, y: B }];
+  }
+  // Maße in Einheiten der Höhe H, bezogen auf den Anker (mit Haken: Hakenanfang, ohne: Beginn des Abstrichs)
+  const shape = hook
+    ? { pts: [[0, 0], [0.12, -0.07], [0.32, 0.45], [0.62, -0.55]], top: -0.55 }
+    : { pts: [[0, 0], [0.2, 0.52], [0.5, -0.48]], top: -0.48 };
+  const H = Math.max(minSize, (A.y - pen.y) / -shape.top);
+  const out = shape.pts.map(([u, w]) => ({ x: A.x + u * H, y: A.y + w * H }));
+  const t = out[out.length - 1];
+  out.push({ x: Math.max(pen.x, t.x + 0.15 * H), y: t.y });
+  return out;
+};
+
+/* ───────── Automatisches Begradigen: Buchstaben (l, t, 1, I) erkennen ───────── */
+export type Box = { x0: number; y0: number; x1: number; y1: number };
+/**
+ * Ist ein fast gerader Freihandstrich eher ein Buchstabe als eine gemeinte Linie? Dann wird er beim Absetzen NICHT begradigt.
+ * - zu kurz: senkrecht unter 100, sonst unter 60 Bildschirm-px (l, t, 1, I, Querstrich vom t, Bindestrich);
+ * - mitten in Handschrift: ein kleinerer Freihandstrich kreuzt ihn (Stamm des t) oder steht direkt daneben (Nachbarbuchstaben).
+ * `neighbours` = Rahmen der übrigen Freihandstriche in denselben Koordinaten, `unit` = 1 / Zoom.
+ */
+export const looksLikeLetter = (pts: P[], neighbours: Box[], unit = 1): boolean => {
+  const a = pts[0], b = pts[pts.length - 1], len = Math.hypot(b.x - a.x, b.y - a.y);
+  const vertical = Math.abs(b.y - a.y) > Math.abs(b.x - a.x) * 1.4;
+  if (len < (vertical ? 100 : 60) * unit) return true;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
+  // senkrecht: Nachbarbuchstaben links/rechts derselben Zeile; waagerecht: nur was ihn wirklich kreuzt oder berührt
+  const padX = vertical ? Math.max(12 * unit, len * 0.35) : 2 * unit, padY = vertical ? 2 * unit : 2 * unit;
+  return neighbours.some((n) => {
+    if (Math.hypot(n.x1 - n.x0, n.y1 - n.y0) > len * 1.2) return false; // größere Striche (Leitungen, Zeichnungen) sind keine Buchstaben
+    return n.x1 >= x0 - padX && n.x0 <= x1 + padX && n.y1 >= y0 - padY && n.y0 <= y1 + padY;
+  });
+};
