@@ -21,7 +21,7 @@ import { functionExpressionFromText, parseMathExpression } from "./mathExpressio
 import { analyzeCircuitStrokes, type CircuitAnalysis } from "./circuitRecognition";
 import { junctionPoints, recognizeSymbols, type SymbolInput } from "./circuitSymbols";
 import type { PenKind } from "./penTypes";
-import { extendCollinearLine, lineAngleDegrees, snapRadians, snapToAngle, straightLineSpan } from "./lineGeometry";
+import { extendCollinearLine, lineAngleDegrees, snapLineAngle, snapLineEnds, snapRadians, snapToAngle, straightLineSpan, type LineSeg } from "./lineGeometry";
 import { adjustPressure, beautifyInk, createInkFilter, filterInk, fountainTaper, inkOutline, inkWidth, pencilLook, recognizePolyline, smoothStroke, trimHoldTail, type PolylineOptions } from "./inkEngine";
 import { straightenWire, tidyCircuit, type TidyItem } from "./circuitTidy";
 import { formulaPts, looksLikeLetter, recognizeFormula, recognizeShape, stripEndHooks, type Shape } from "./shapeRecognition";
@@ -57,7 +57,7 @@ type Stroke = { id: string; blockId: string; tool: "pen" | "highlighter"; color:
 type PenProfile = { id: string; name: string; kind: PenKind; color: string; size: number; strength?: number }; // strength 0–100 (50 = Standard): Druckstärke, Härte bzw. Deckkraft
 type Block = { id: string; kind: "pdf" | "blank"; height: number; gap: number; docId?: string; pageNum?: number; crop?: Crop }; // crop: nur ein Ausschnitt der PDF-Seite (geteilte Seite)
 // Textfeld: y ist (wie bei Strichen) RELATIV zur Oberkante des Blocks → wandert beim Platz-Einfügen mit
-interface TextField { id: string; blockId: string; art?: true; text: string; x: number; y: number; width: number; height: number; fontSize: number; color: string; role?: "function"; functionExpression?: string; functionCurves?: CurveFlags[]; plotHidden?: boolean }
+interface TextField { id: string; blockId: string; art?: true; text: string; x: number; y: number; width: number; height: number; fontSize: number; color: string; role?: "function"; functionExpression?: string; functionCurves?: CurveFlags[]; plotHidden?: boolean; plotDx?: number; plotDy?: number; plotW?: number; plotH?: number } // plot*: Funktionsfenster – Versatz und Größe in Seiteneinheiten
 /** Eingefügtes Bild: frei verschieb-/skalierbar; x/y relativ zum Block wie Striche. Die Bilddaten liegen einmal in IndexedDB („img:“+assetId). */
 type ImageItem = { id: string; blockId: string; assetId: string; x: number; y: number; w: number; h: number; tint?: string }; // tint: Bild einfärben (z. B. kopierter PDF-Ausschnitt)
 /** Notizzettel: verschiebbar, einklappbar, eigene Farbe; x/y relativ zum Block wie Striche */
@@ -532,6 +532,53 @@ function PdfPage({ doc, docId, pageNum, height, zoom, getRoot, cropTop = 0, show
   );
 }
 
+/* ───────── Eigene Farbe mischen: Spektrum (Sättigung/Helligkeit) + Farbton-Regler ───────── */
+const hexToHsv = (hex: string) => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim()), n = m ? parseInt(m[1], 16) : 0x1f2937;
+  const r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255, mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0;
+  if (d) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return { h: (h * 60 + 360) % 360, s: mx ? d / mx : 0, v: mx };
+};
+const hsvToHex = (h: number, s: number, v: number) => {
+  const f = (k: number) => { const c = (k + h / 60) % 6; return v - v * s * Math.max(0, Math.min(c, 4 - c, 1)); };
+  return "#" + [f(5), f(3), f(1)].map((x) => Math.round(x * 255).toString(16).padStart(2, "0")).join("");
+};
+/**
+ * Eigener Farbwähler: Stift auf dem Spektrum oder dem Farbton-Regler gedrückt halten und bewegen – die Vorschau folgt live,
+ * der Wähler bleibt offen (auch nach dem Loslassen, zum Nachjustieren). Übernommen wird erst beim Bestätigen:
+ * Vorschaufeld antippen, „Fertig“ oder außerhalb des Farbfensters tippen. (Der native Farbwähler meldete in React schon jede
+ * Bewegung als „change“ und ließ sich nicht offen halten.)
+ */
+function ColorMixer({ initial, onConfirm, onCancel }: { initial: string; onConfirm: (hex: string) => void; onCancel: () => void }) {
+  const [hsv, setHsv] = useState(() => hexToHsv(initial));
+  const hex = hsvToHex(hsv.h, hsv.s, hsv.v);
+  const root = useRef<HTMLDivElement>(null), latest = useRef({ hex, onConfirm }); latest.current = { hex, onConfirm };
+  useEffect(() => { // außerhalb des Farbfensters tippen = übernehmen
+    const away = (e: PointerEvent) => { const pop = root.current?.closest(".xnts-pop"); if (pop && !pop.contains(e.target as Node)) latest.current.onConfirm(latest.current.hex); };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, []);
+  const drag = (apply: (fx: number, fy: number) => void) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => { e.preventDefault(); e.stopPropagation(); try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ohne Capture */ } const r = e.currentTarget.getBoundingClientRect(); apply(clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)); },
+    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => { if (!e.currentTarget.hasPointerCapture?.(e.pointerId) && !(e.buttons & 1)) return; const r = e.currentTarget.getBoundingClientRect(); apply(clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)); },
+  });
+  return <div ref={root} className="xnts-mixer" onPointerDown={(e) => e.stopPropagation()}>
+    <div className="xnts-mixer__sv" style={{ backgroundColor: `hsl(${hsv.h} 100% 50%)` }} role="slider" aria-label="Sättigung und Helligkeit" aria-valuetext={hex} {...drag((fx, fy) => setHsv((c) => ({ ...c, s: fx, v: 1 - fy })))}>
+      <span className="xnts-mixer__knob" style={{ left: `${hsv.s * 100}%`, top: `${(1 - hsv.v) * 100}%`, background: hex }} />
+    </div>
+    <div className="xnts-mixer__hue" role="slider" aria-label="Farbton" aria-valuemin={0} aria-valuemax={360} aria-valuenow={Math.round(hsv.h)} {...drag((fx) => setHsv((c) => ({ ...c, h: fx * 360 })))}>
+      <span className="xnts-mixer__knob" style={{ left: `${(hsv.h / 360) * 100}%`, top: "50%", background: `hsl(${hsv.h} 100% 50%)` }} />
+    </div>
+    <div className="xnts-mixer__foot">
+      <button type="button" className="xnts-mixer__preview" style={{ background: hex }} onClick={() => onConfirm(hex)} title="Antippen = Farbe übernehmen" aria-label={`Farbe ${hex} übernehmen`} />
+      <code>{hex}</code>
+      <button type="button" className="xnts-mixer__btn" onClick={onCancel}>Abbrechen</button>
+      <button type="button" className="xnts-mixer__btn is-primary" onClick={() => onConfirm(hex)}>Fertig</button>
+    </div>
+  </div>;
+}
+
 /* ───────── Hauptkomponente ───────── */
 /** Schmale eigene Bildlaufleiste für die Notizfläche. Sie reagiert nur auf die Maus: Die native Leiste am rechten Rand
  *  wurde von aufliegenden Handballen „gegriffen“ und ließ die Seite springen (vor allem nahe am rechten Tabletrand). */
@@ -859,6 +906,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   useEffect(() => { try { localStorage.setItem("xnts-hidden-colors", JSON.stringify(hiddenColors)); } catch { /* nur für diese Sitzung */ } }, [hiddenColors]);
   const [paletteEdit, setPaletteEdit] = useState(false); // Farbfenster im Löschmodus (× an jedem Farbpunkt)
   useEffect(() => { if (!colorMenu) setPaletteEdit(false); }, [colorMenu]);
+  const [mixOpen, setMixOpen] = useState(false); // „Eigene Farbe mischen“ ist aufgeklappt
+  useEffect(() => { setMixOpen(false); }, [colorMenu]);
   useEffect(() => { try { localStorage.setItem("notizraum-pressure-sensitivity", String(pressureSensitivity)); } catch { /* sensitivity still works for this session */ } }, [pressureSensitivity]);
   useEffect(() => {
     if (!penProfiles.some((p) => p.id === activePenId)) setActivePenId(penProfiles[0]?.id ?? "ballpoint");
@@ -1773,6 +1822,37 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     if (textFields.current.length !== b.texts.length || textFields.current.some((t, i) => t !== b.texts[i])) pushHist(b);
     bump();
   };
+  /** Funktionsfenster am Kopf verschieben („move“) oder an der Ecke unten rechts vergrößern („resize“) – in Seiteneinheiten, also mit dem Zoom skaliert. */
+  const plotDefaultW = (tf: TextField) => Math.min(460, Math.max(300, PAGE_W - tf.x - 18));
+  const startPlotDrag = (e: React.PointerEvent, tf: TextField, mode: "move" | "resize") => {
+    e.stopPropagation(); e.preventDefault();
+    const s0 = snap(), x0 = e.clientX, y0 = e.clientY, base = { dx: tf.plotDx ?? 0, dy: tf.plotDy ?? 0, w: tf.plotW ?? plotDefaultW(tf), h: tf.plotH ?? 230 };
+    let did = false;
+    const mv = (ev: PointerEvent) => {
+      did = true;
+      const z = zoomRef.current, dx = (ev.clientX - x0) / z, dy = (ev.clientY - y0) / z;
+      const patch = mode === "move" ? { plotDx: base.dx + dx, plotDy: base.dy + dy } : { plotW: clamp(base.w + dx, 260, 1400), plotH: clamp(base.h + dy, 120, 1000) };
+      textFields.current = textFields.current.map((t) => (t.id === tf.id ? { ...t, ...patch } : t));
+      bump();
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up);
+      if (did) { pushHist(s0); markDirty(); bump(); }
+    };
+    window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+  };
+  /** Formel einer Kurve im Funktionsfenster ändern: die passende Zeile „f(x) = …“ des Textfelds ersetzen. */
+  const editCurve = (tf: TextField, index: number, expression: string) => {
+    try { parseMathExpression(expression); } catch (err) { flash((err instanceof Error ? err.message : "Diese Funktion kann ich noch nicht lesen.")); return; }
+    let k = -1;
+    const lines = tf.text.split("\n").map((line) => {
+      const m = line.match(/^(\s*[a-zA-Z]\s*\(\s*x\s*\)\s*=\s*)(.+)$/);
+      if (!m) return line;
+      k++;
+      return k === index ? m[1] + expression : line;
+    });
+    const before = snap(); editText(tf.id, { text: lines.join("\n"), ...(index === 0 ? { functionExpression: expression } : {}) }); pushHist(before); schedule();
+  };
   const startTextDrag = (e: React.PointerEvent, tf: TextField) => {
     e.stopPropagation(); e.preventDefault();
     const s0 = snap(), x0 = e.clientX, y0 = e.clientY;
@@ -1815,6 +1895,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     strokes.current = out;
   };
 
+  /** Gerade Linien (zwei Punkte) im selben Block – Bezug zum Einrasten von Tabellen- und Rahmenlinien. */
+  const straightLinesIn = (blockId: string, exceptId: string): LineSeg[] =>
+    strokes.current.filter((o) => o.blockId === blockId && o.id !== exceptId && o.tool === "pen" && o.raw && !o.tape && o.pts.length === 2).map((o) => ({ a: o.pts[0], b: o.pts[1] }));
   const connectLineExtension = (incoming: Stroke): Stroke | null => {
     // Nur schon gerade Linien (automatisch oder per Halten begradigt, Linienwerkzeug) – ein Buchstabe wird so nie mitbegradigt
     if (!smartShapesEnabled || incoming.tool !== "pen" || hasArrow(incoming.lineStyle) || !incoming.raw) return incoming;
@@ -2008,6 +2091,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       g.mode = "idle"; g.pinch = undefined; touches.current.clear();
     };
     const start = (e: TouchEvent) => {
+      if (e.target instanceof Element && e.target.closest(".xnts-plot-win")) return; // Funktionsfenster: eigene Gesten (verschieben, zwei Finger = Plot zoomen), nicht die Seite
       for (let i = 0; i < e.changedTouches.length; i++) if (stylus(e.changedTouches[i])) { if (!editable(e.target) && e.cancelable) e.preventDefault(); return; }
       iosFingers.current = contacts(e.touches);
       // Handballen: Kontakte, die aufsetzen, während der Stift schreibt oder kurz danach (Pause zwischen Buchstaben).
@@ -2363,7 +2447,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           if (si.line) { // Linie: der Endpunkt folgt dem Stift – Winkel und Länge frei wählbar, 15°-Raster nur mit Umschalt/Schalter
             if (far > HOLD_RADIUS) {
               const c = cur.current, a = c.pts[0], free = { x: d.x, y: d.y - topsRef.current[c.blockId] };
-              const b = ev.shiftKey || angleSnapRef.current ? snapToAngle(a, free, 15) : free;
+              // nahe 0°/45°/90° (± 5°) exakt; Umschalt/Schalter = 15°-Raster wie bisher. Das Ende rastet live an Tabellenlinien ein.
+              const b = ev.shiftKey || angleSnapRef.current ? snapToAngle(a, free, 15) : snapLineEnds(a, snapLineAngle(a, free, 5), straightLinesIn(c.blockId, c.id), 10 / zoomRef.current, false).b;
               if (Math.hypot(b.x - a.x, b.y - a.y) >= 6 / zoomRef.current) cur.current = { ...c, pts: shapePts(hasArrow(c.lineStyle) ? "arrow" : "line", a, b, c.size), auto: undefined }; // Winkel jetzt bewusst gewählt
               growTail(d.y);
             }
@@ -2472,6 +2557,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         // Dieselbe Glättung wie in der Live-Anzeige (draw) → der Strich springt beim Absetzen nicht
         if (inkSmoothingRef.current > 0) stroke = { ...stroke, pts: inkFinish(stroke.pts) };
       }
+      const wasHoldLine = !!snapInfo.current?.line;
       snapInfo.current = null;
       const finalStroke = !stroke.raw && hasArrow(stroke.lineStyle) && stroke.pts.length > 1
         ? { ...stroke, pts: shapePts("arrow", stroke.pts[0], stroke.pts[stroke.pts.length - 1], stroke.size), raw: true }
@@ -2508,8 +2594,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       if (autoStraighten && smartShapesEnabled && finalStroke.tool === "pen" && !finalStroke.raw && finalStroke.pts.length > 2) {
         const z = zoomRef.current, P = finalStroke.pts;
         const writing = () => strokes.current.filter((o) => o.blockId === finalStroke.blockId && o.id !== finalStroke.id && o.tool === "pen" && !o.raw && !o.tape).map(bbox);
-        if (straightLineSpan(P, 60 / z) && !looksLikeLetter(P, writing(), 1 / z)) auto = { ...finalStroke, pts: shapePts("line", P[0], P[P.length - 1]).map((q, i) => ({ ...q, p: i ? P[P.length - 1].p : P[0].p })), raw: true, auto: true };
-        else if (!straightLineSpan(P, 60 / z)) {
+        if (straightLineSpan(P, 45 / z) && !looksLikeLetter(P, writing(), 1 / z, straightLinesIn(finalStroke.blockId, finalStroke.id))) auto = { ...finalStroke, pts: shapePts("line", P[0], P[P.length - 1]).map((q, i) => ({ ...q, p: i ? P[P.length - 1].p : P[0].p })), raw: true, auto: true };
+        else if (!straightLineSpan(P, 45 / z)) {
           let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
           for (const q of P) { x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
           // Leitung mit Knicken – automatisch nur bei klarem Schaltbild-Charakter: höchstens 4 lange, waagerechte/senkrechte Stücke.
@@ -2524,7 +2610,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         strokes.current = strokes.current.filter((x) => x.id !== finalStroke.id);
         flash(auto.pts.length === 2 ? "Linie begradigt · Strg+Z stellt den Freihandstrich wieder her" : "Leitung begradigt · Strg+Z stellt den Freihandstrich wieder her");
       }
-      const connectedStroke = connectLineExtension(auto ?? finalStroke);
+      // Gerade Linie (automatisch oder per Halten): Winkel nahe 0°/45°/90° exakt, Enden an Tabellen-/Rahmenlinien einrasten
+      let placed = auto ?? finalStroke;
+      if ((auto || wasHoldLine) && placed.tool === "pen" && placed.raw && placed.pts.length === 2) {
+        const [p0, p1] = placed.pts, b1 = snapLineAngle(p0, p1, 5);
+        const r = snapLineEnds(p0, b1, straightLinesIn(placed.blockId, placed.id), 10 / zoomRef.current, true);
+        placed = { ...placed, pts: [{ ...p0, x: r.a.x, y: r.a.y }, { ...p1, x: r.b.x, y: r.b.y }] };
+      }
+      const connectedStroke = connectLineExtension(placed);
       if (connectedStroke) strokes.current = [...strokes.current, connectedStroke];
       cur.current = null; rawBeforeSmartSnap.current = null;
     }
@@ -3821,7 +3914,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           {paletteEdit && palette.length > 1 && <button type="button" className="xnts-pop__del" aria-label={`Farbe ${c} entfernen`} title="Farbe entfernen" onClick={() => removePaletteColor(c)}>×</button>}
         </span>; })}</div>
       {paletteEdit && hiddenColors.length > 0 && <button type="button" className="xnts-pop__restore" onClick={() => setHiddenColors([])}>Grundfarben wiederherstellen</button>}
-      {!paletteEdit && <label className="xnts-pop__mix">＋ Eigene Farbe mischen<input type="color" value={current} onChange={(e) => { const v = e.target.value.toLowerCase(); setCustomColors((old) => old.includes(v) ? old : [...old, v].slice(-12)); setHiddenColors((h) => h.filter((x) => x !== v)); pickHex(v); }} /></label>}
+      {!paletteEdit && !mixOpen && <button type="button" className="xnts-pop__mix" onClick={() => setMixOpen(true)}>＋ Eigene Farbe mischen</button>}
+      {!paletteEdit && mixOpen && <ColorMixer initial={current} onCancel={() => setMixOpen(false)}
+        onConfirm={(hex) => { const v = hex.toLowerCase(); setMixOpen(false); setCustomColors((old) => old.includes(v) ? old : [...old, v].slice(-12)); setHiddenColors((h) => h.filter((x) => x !== v)); pickHex(v); }} />}
     </div>
   );
   // Vier Farbplätze, unabhängig voneinander: antippen = wählen, gewählten Platz nochmal antippen = Farbe dieses Platzes ändern
@@ -4419,8 +4514,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                   if (tf.plotHidden) return readOnly ? null : <button type="button" className="xnts-function-plot__reopen absolute left-0" style={{ top: (textH(tf) + 6) * zoom, pointerEvents: "auto" }}
                     onPointerDown={(e) => e.stopPropagation()} onClick={() => setHidden(false)} title="Graph wieder anzeigen">📈 Graph zeigen</button>;
                   const close = () => setHidden(true);
-                  return <div className="absolute left-0" style={{ top: (textH(tf) + 8) * zoom, width: Math.min(460, Math.max(300, PAGE_W - tf.x - 18)) * zoom, pointerEvents: "auto" }}>
-                    {multi ? <MultiFunctionPlot curves={curves} onClose={close} onFlags={readOnly ? undefined : (flags) => { const before = snap(); editText(tf.id, { functionCurves: flags }); pushHist(before); schedule(); }} /> : <FunctionPlot expression={expression!} onClose={close} />}
+                  // Eigenes, frei verschiebbares Fenster über der Zeichenebene (z-index); alle Zeigerereignisse bleiben darin – der Stift zeichnet hier nicht
+                  const pw = tf.plotW ?? plotDefaultW(tf), ph = tf.plotH ?? 230, move = canEdit ? (e: React.PointerEvent) => startPlotDrag(e, tf, "move") : undefined;
+                  return <div className="absolute xnts-plot-win" style={{ left: (tf.plotDx ?? 0) * zoom, top: (textH(tf) + 8 + (tf.plotDy ?? 0)) * zoom, width: pw * zoom, pointerEvents: "auto", zIndex: 25, touchAction: "none" }}
+                    onPointerDown={(e) => e.stopPropagation()} onPointerMove={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+                    {multi ? <MultiFunctionPlot curves={curves} onClose={close} width={pw * zoom} height={ph * zoom} onMoveStart={move} onEdit={canEdit ? (i, expr) => editCurve(tf, i, expr) : undefined}
+                      onFlags={readOnly ? undefined : (flags) => { const before = snap(); editText(tf.id, { functionCurves: flags }); pushHist(before); schedule(); }} /> : <FunctionPlot expression={expression!} onClose={close} onMoveStart={move} />}
+                    {canEdit && <span className="xnts-plot-resize" onPointerDown={(e) => startPlotDrag(e, tf, "resize")} title="Ziehen: Fenstergröße ändern" aria-hidden="true" />}
                   </div>; })()}
               </div>
             ); })}

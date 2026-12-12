@@ -215,12 +215,18 @@ export const formulaPts = (kind: "sqrt" | "sigma", hook: boolean, anchor: P, pen
 export type Box = { x0: number; y0: number; x1: number; y1: number };
 /**
  * Ist ein fast gerader Freihandstrich eher ein Buchstabe als eine gemeinte Linie? Dann wird er beim Absetzen NICHT begradigt.
+ * - Tabelle/Rahmen: berührt ein Ende eine schon gerade Linie (≤ 10 Bildschirm-px), ist es nie ein Buchstabe → begradigen;
  * - zu kurz: senkrecht unter 100, sonst unter 60 Bildschirm-px (l, t, 1, I, Querstrich vom t, Bindestrich);
  * - mitten in Handschrift: ein kleinerer Freihandstrich kreuzt ihn (Stamm des t) oder steht direkt daneben (Nachbarbuchstaben).
- * `neighbours` = Rahmen der übrigen Freihandstriche in denselben Koordinaten, `unit` = 1 / Zoom.
+ * `neighbours` = Rahmen der übrigen Freihandstriche, `lines` = vorhandene gerade Linien (je Anfang/Ende), `unit` = 1 / Zoom.
  */
-export const looksLikeLetter = (pts: P[], neighbours: Box[], unit = 1): boolean => {
+export const looksLikeLetter = (pts: P[], neighbours: Box[], unit = 1, lines: { a: P; b: P }[] = []): boolean => {
   const a = pts[0], b = pts[pts.length - 1], len = Math.hypot(b.x - a.x, b.y - a.y);
+  const touchesLine = (p: P) => lines.some((l) => {
+    const dx = l.b.x - l.a.x, dy = l.b.y - l.a.y, den = dx * dx + dy * dy, t = den ? clamp(((p.x - l.a.x) * dx + (p.y - l.a.y) * dy) / den, 0, 1) : 0;
+    return Math.hypot(p.x - (l.a.x + t * dx), p.y - (l.a.y + t * dy)) <= 10 * unit;
+  });
+  if (touchesLine(a) || touchesLine(b)) return false;
   const vertical = Math.abs(b.y - a.y) > Math.abs(b.x - a.x) * 1.4;
   if (len < (vertical ? 100 : 60) * unit) return true;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;

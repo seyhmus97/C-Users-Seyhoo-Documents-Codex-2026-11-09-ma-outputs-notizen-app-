@@ -186,3 +186,9 @@ test("looksLikeLetter: gemeinte Linien werden begradigt", () => {
   const wire = pen([[100, -50], [100, 250]]); // lange Leitung kreuzt → keine Handschrift
   assert.equal(looksLikeLetter(pen([[0, 40], [200, 40]]), [boxOf(wire)]), false, "Linie kreuzt eine lange Leitung");
 });
+
+test("looksLikeLetter: Tabellenstriche, die eine gerade Linie berühren, werden begradigt (auch kurz)", () => {
+  const frame = [{ a: { x: 0, y: 0 }, b: { x: 300, y: 0 } }];
+  assert.equal(looksLikeLetter(pen([[100, 2], [101, 50]]), [], 1, frame), false, "kurze Zellwand am Rahmen");
+  assert.equal(looksLikeLetter(pen([[100, 30], [101, 80]]), [], 1, frame), true, "freies l bleibt Buchstabe");
+});

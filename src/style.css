@@ -1640,6 +1640,18 @@ select {
 @media (prefers-reduced-motion: reduce) { .xnts-pop--colors[data-editing] .xnts-pop__swatch > button:first-child { animation: none; } }
 .xnts-pop__mix { position: relative; padding: 9px; border: 1px dashed rgb(25 22 32 / 40%); border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer; }
 .xnts-pop__mix input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+button.xnts-pop__mix { width: 100%; background: transparent; color: inherit; text-align: left; }
+/* Eigener Farbwähler: Spektrum + Farbton, übernehmen erst beim Bestätigen */
+.xnts-mixer { display: grid; gap: 10px; }
+.xnts-mixer__sv { position: relative; height: 150px; border-radius: 8px; touch-action: none; cursor: crosshair; background-image: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent); }
+.xnts-mixer__hue { position: relative; height: 22px; border-radius: 11px; touch-action: none; cursor: ew-resize; background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+.xnts-mixer__knob { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 3px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgb(0 0 0 / 35%), 0 1px 4px rgb(0 0 0 / 30%); pointer-events: none; }
+.xnts-mixer__hue .xnts-mixer__knob { margin-top: -11px; }
+.xnts-mixer__foot { display: flex; align-items: center; gap: 8px; }
+.xnts-mixer__preview { width: 40px; height: 40px; flex: none; border: 2px solid #fff; border-radius: 10px; box-shadow: 0 0 0 1px rgb(25 22 32 / 30%); cursor: pointer; }
+.xnts-mixer__foot code { flex: 1; font-size: 12px; }
+.xnts-mixer__btn { min-height: 36px; padding: 0 12px; border: 1px solid rgb(25 22 32 / 25%); border-radius: 9px; background: transparent; color: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.xnts-mixer__btn.is-primary { background: var(--xnts-violet); border-color: var(--xnts-violet); color: #fff; }
 .xnts-pop__row { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px; border-radius: 8px; text-align: left; }
 .xnts-pop__row:hover { background: #f2e8a8; }
 .xnts-pop__row small { margin-left: auto; color: #4b5563; font-size: 11px; }
@@ -2112,3 +2124,28 @@ select {
 .xnts-psd__imgopts label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: #475569; }
 .xnts-psd__imgopts select { min-height: 40px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 9px; background: #fff; color: #0f172a; font-size: 14px; }
 .xnts-psd__imgopts small { flex-basis: 100%; color: #64748b; font-size: 12px; }
+
+/* Funktionsfenster: frei verschiebbar (Kopf), Größe an der Ecke, Faltung */
+.xnts-plot-win { touch-action: none; }
+.xnts-plot-win > .xnts-function-plot { touch-action: none; }
+.xnts-plot-drag { cursor: move; touch-action: none; }
+.xnts-plot-drag__grip { color: #8b8575; font-size: 13px; letter-spacing: -2px; }
+.xnts-plot-resize { position: absolute; right: -6px; bottom: -6px; width: 22px; height: 22px; border: 2px solid #fff; border-radius: 6px; background: #5738df; cursor: nwse-resize; touch-action: none; box-shadow: 0 1px 4px rgb(0 0 0 / 30%); }
+.xnts-plot-resize::before { content: ""; position: absolute; inset: -11px; }
+button.xnts-multi-plot__dot { width: 16px; height: 16px; min-height: 0; padding: 0; border-width: 2px; border-style: solid; border-radius: 50%; cursor: pointer; }
+.xnts-multi-plot__row b.is-editable { cursor: text; border-bottom: 1px dashed rgb(87 56 223 / 45%); }
+.xnts-multi-plot__edit { flex: 1 1 140px; min-width: 0; padding: 3px 6px; border: 1px solid #5738df; border-radius: 6px; font: 700 12px ui-monospace, Consolas, monospace; background: #fff; color: #191620; }
+.xnts-multi-plot__svg text.xnts-multi-plot__trace { fill: #191620; font-weight: 700; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+.xnts-conv { display: grid; gap: 6px; padding: 6px 9px; border-top: 1px solid #d8d3c5; font-size: 11px; color: #332a15; }
+.xnts-conv__row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.xnts-conv__row label { display: inline-flex; align-items: center; gap: 4px; }
+.xnts-conv__pick { display: inline-flex; gap: 4px; }
+.xnts-conv select, .xnts-conv input[type="text"] { min-height: 28px; max-width: 170px; padding: 0 6px; border: 1px solid #c8c3b8; border-radius: 6px; background: #fff; color: #30270f; font: inherit; }
+.xnts-conv input[inputmode] { width: 56px; }
+.xnts-conv__seg { display: inline-flex; }
+.xnts-conv__seg button { min-height: 28px; padding: 0 9px; border: 1px solid #c8c3b8; background: #fff; color: #30270f; font-weight: 700; }
+.xnts-conv__seg button:first-child { border-radius: 6px 0 0 6px; } .xnts-conv__seg button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+.xnts-conv__seg button[aria-pressed="true"] { background: #0f766e; border-color: #0f766e; color: #fff; }
+.xnts-conv__t { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+.xnts-conv__t input { flex: 1; touch-action: none; }
+.xnts-conv small { color: #6b7280; font-size: 10px; }

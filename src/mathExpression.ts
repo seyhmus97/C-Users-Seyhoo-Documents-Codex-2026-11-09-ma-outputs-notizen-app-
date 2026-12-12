@@ -154,3 +154,18 @@ export const functionExpressionFromText = (text: string): string | null => {
   const match = text.match(/(?:^|\n)\s*(?:f\s*\(\s*x\s*\)|y)\s*=\s*([^\n]+)/i);
   return match?.[1]?.trim() || null;
 };
+
+/**
+ * Faltung (f * g)(t) = ∫ f(τ) · g(t − τ) dτ über τ ∈ [a, b], numerisch mit der Trapezregel (`steps` Teilstücke).
+ * f wird einmal auf dem τ-Gitter ausgewertet; nicht definierte Werte (NaN, ±∞) zählen als 0 – so funktionieren auch
+ * Funktionen mit begrenztem Träger (z. B. Rechteckimpulse). Liefert ein Ergebnis je t aus `ts`.
+ */
+export const convolve = (f: (x: number) => number, g: (x: number) => number, ts: number[], a: number, b: number, steps = 400): number[] => {
+  const n = Math.max(2, Math.round(steps)), h = (b - a) / n, val = (y: number) => (Number.isFinite(y) ? y : 0);
+  const tau = Array.from({ length: n + 1 }, (_, k) => a + k * h), fv = tau.map((x) => val(f(x)));
+  return ts.map((t) => {
+    let s = 0;
+    for (let k = 0; k <= n; k++) { if (!fv[k]) continue; const w = k === 0 || k === n ? 0.5 : 1; s += w * fv[k] * val(g(t - tau[k])); }
+    return s * h;
+  });
+};

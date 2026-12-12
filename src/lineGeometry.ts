@@ -129,3 +129,60 @@ export const extendCollinearLine = (
   }
   return candidates.sort((a, b) => a.gap - b.gap)[0] ?? null;
 };
+
+/* ───────── Gerade Linien einrasten (Tabellen, Rahmen) ───────── */
+export type LineSeg = { a: LinePoint; b: LinePoint };
+
+/** Winkel nahe 0°/45°/90°/135° (± tolDeg) exakt einrasten; der Startpunkt a bleibt, die Länge bleibt. */
+export const snapLineAngle = (a: LinePoint, b: LinePoint, tolDeg = 5): LinePoint => {
+  const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+  if (!len) return b;
+  const ang = Math.atan2(dy, dx), step = Math.PI / 4, snapped = Math.round(ang / step) * step;
+  if (Math.abs(ang - snapped) > (tolDeg * Math.PI) / 180) return b;
+  const ux = Math.abs(Math.cos(snapped)) < 1e-9 ? 0 : Math.cos(snapped), uy = Math.abs(Math.sin(snapped)) < 1e-9 ? 0 : Math.sin(snapped);
+  return { ...b, x: a.x + ux * len, y: a.y + uy * len };
+};
+
+const nearestOnSeg = (p: LinePoint, s: LineSeg) => {
+  const dx = s.b.x - s.a.x, dy = s.b.y - s.a.y, den = dx * dx + dy * dy;
+  const t = den ? Math.max(0, Math.min(1, ((p.x - s.a.x) * dx + (p.y - s.a.y) * dy) / den)) : 0;
+  return { x: s.a.x + t * dx, y: s.a.y + t * dy };
+};
+
+/**
+ * Endpunkte einer geraden Linie an vorhandene gerade Linien einrasten (Abstand ≤ tol):
+ * 1. an einen nahen Endpunkt (Ecken von Rahmen/Zellen schließen),
+ * 2. sonst auf eine nahe Linie (Zellwand endet genau auf dem Rahmen),
+ * 3. sonst bei waagerechten/senkrechten Linien auf die gleiche Länge wie eine parallele Linie (Zeilen gleich lang).
+ * Waagerechte und senkrechte Linien bleiben dabei exakt waagerecht/senkrecht. `freeA` = false: Startpunkt bleibt (live beim Ziehen).
+ */
+export const snapLineEnds = (a0: LinePoint, b0: LinePoint, lines: LineSeg[], tol: number, freeA = true): { a: LinePoint; b: LinePoint; snapped: boolean } => {
+  const horiz = a0.y === b0.y && a0.x !== b0.x, vert = a0.x === b0.x && a0.y !== b0.y;
+  let snapped = false;
+  // fixed = an einem Punkt/einer Linie eingerastet (beide Koordinaten festgelegt), axis = nur Länge an Parallele angeglichen
+  const snapPoint = (p: LinePoint): { p: LinePoint; hit: boolean; fixed: boolean } => {
+    let best: LinePoint | null = null, bd = tol;
+    for (const l of lines) for (const e of [l.a, l.b]) { const d = Math.hypot(e.x - p.x, e.y - p.y); if (d <= bd) { bd = d; best = e; } }
+    if (best) return { p: { ...p, x: best.x, y: best.y }, hit: true, fixed: true };
+    bd = tol;
+    for (const l of lines) { const q = nearestOnSeg(p, l), d = Math.hypot(q.x - p.x, q.y - p.y); if (d <= bd) { bd = d; best = q; } }
+    if (best) return { p: { ...p, x: best.x, y: best.y }, hit: true, fixed: true };
+    if (horiz || vert) { // gleiche Länge wie eine parallele Linie
+      let bc: number | null = null; bd = tol;
+      for (const l of lines) {
+        const parallel = horiz ? l.a.y === l.b.y : l.a.x === l.b.x;
+        if (!parallel) continue;
+        for (const e of [l.a, l.b]) { const d = Math.abs(horiz ? e.x - p.x : e.y - p.y); if (d <= bd) { bd = d; bc = horiz ? e.x : e.y; } }
+      }
+      if (bc !== null) return { p: horiz ? { ...p, x: bc } : { ...p, y: bc }, hit: true, fixed: false };
+    }
+    return { p, hit: false, fixed: false };
+  };
+  let a = a0, b = b0;
+  const sb = snapPoint(b0); b = sb.p; snapped ||= sb.hit;
+  const sa = freeA ? snapPoint(a0) : { p: a0, hit: false, fixed: true }; a = sa.p; snapped ||= sa.hit;
+  // waagerecht/senkrecht halten: der nicht fest eingerastete Punkt übernimmt die Höhe (bzw. x) des eingerasteten
+  if (horiz && a.y !== b.y) { if (sa.fixed && !sb.fixed) b = { ...b, y: a.y }; else if (sb.fixed && !sa.fixed) a = { ...a, y: b.y }; }
+  if (vert && a.x !== b.x) { if (sa.fixed && !sb.fixed) b = { ...b, x: a.x }; else if (sb.fixed && !sa.fixed) a = { ...a, x: b.x }; }
+  return { a, b, snapped };
+};
