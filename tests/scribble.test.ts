@@ -6,6 +6,8 @@ const sample = (f: (t: number) => P, n: number) => Array.from({ length: n }, (_,
 const jitter = (pts: P[], a: number) => pts.map((p) => ({ x: p.x + (rnd() - 0.5) * a, y: p.y + (rnd() - 0.5) * a }));
 const knot = jitter(sample((t) => { const a = t * Math.PI * 24; const r = 22 + 10 * Math.sin(t * 23); return { x: 45 + 18 * Math.sin(t * 9) + r * Math.cos(a), y: 40 + 14 * Math.cos(t * 7) + 0.85 * r * Math.sin(a) }; }, 700), 1.2);
 const smallKnot = jitter(sample((t) => { const a = t * Math.PI * 14; const r = 9 + 4 * Math.sin(t * 17); return { x: 20 + 5 * Math.sin(t * 5) + r * Math.cos(a), y: 15 + 4 * Math.cos(t * 6) + r * Math.sin(a) }; }, 300), 0.6);
+/** kein Zickzack/Knäuel; höchstens ein „wandernder Zickzack“, der nur dicht Übermaltes löscht (siehe Tests unten) */
+const noZig = (i: ReturnType<typeof scribbleInfo>) => i === null || i.sweep === true;
 const zigzag = jitter(sample((t) => { const k = t * 14, fr = k - Math.floor(k), tri = Math.floor(k) % 2 ? 1 - fr : fr; return { x: 10 + tri * 80 + t * 25, y: 10 + t * 30 }; }, 400), 0.5);
 
 test("Kritzel werden erkannt", () => {
@@ -34,7 +36,7 @@ test("Handschrift und Formen sind keine Kritzel", () => {
     ["Spirale", sample((t) => ({ x: 60 + t * 50 * Math.cos(t * 20), y: 60 + t * 50 * Math.sin(t * 20) }), 400)],
     ["weite Schraffur", sample((t) => { const k = t * 10, fr = k - Math.floor(k); return { x: 10 + (Math.floor(k) % 2 ? 1 - fr : fr) * 80, y: 10 + t * 80 }; }, 400)],
   ];
-  for (const [name, pts] of cases) assert.equal(scribbleInfo(pts), null, name);
+  for (const [name, pts] of cases) assert.ok(noZig(scribbleInfo(pts)), name);
 });
 
 test("nur Überdecktes wird gelöscht", () => {
@@ -60,10 +62,10 @@ test("schon vier bis fünf schnelle Hin- und Herzüge löschen", () => {
 });
 test("Buchstaben mit Zacken und Wellenlinien bleiben stehen", () => {
   const poly = (P: number[][], n: number) => sample((t) => { const k = t * (P.length - 1), i = Math.min(Math.floor(k), P.length - 2), fr = k - i; return { x: P[i][0] + (P[i + 1][0] - P[i][0]) * fr, y: P[i][1] + (P[i + 1][1] - P[i][1]) * fr }; }, n);
-  assert.equal(scribbleInfo(poly([[0, 0], [10, 30], [20, 0], [30, 30], [40, 0]], 300)), null, "W");
-  assert.equal(scribbleInfo(poly([[0, 0], [30, 0], [0, 30], [30, 30]], 300)), null, "Z");
-  assert.equal(scribbleInfo(poly([[0, 30], [0, 0], [20, 30], [20, 0], [40, 30], [40, 0]], 400)), null, "NN");
-  assert.equal(scribbleInfo(sample((t) => ({ x: 10 + t * 150, y: 30 + 8 * Math.sin(t * Math.PI * 10) }), 500)), null, "Wellenlinie");
+  assert.ok(noZig(scribbleInfo(poly([[0, 0], [10, 30], [20, 0], [30, 30], [40, 0]], 300))), "W");
+  assert.ok(noZig(scribbleInfo(poly([[0, 0], [30, 0], [0, 30], [30, 30]], 300))), "Z");
+  assert.ok(noZig(scribbleInfo(poly([[0, 30], [0, 0], [20, 30], [20, 0], [40, 30], [40, 0]], 400))), "NN");
+  assert.ok(noZig(scribbleInfo(sample((t) => ({ x: 10 + t * 150, y: 30 + 8 * Math.sin(t * Math.PI * 10) }), 500))), "Wellenlinie");
 });
 
 /* Dezember 2026 (v2): weniger empfindlich – erst ab vier Zügen; drei Züge sind meist ein nachgezogener Buchstabe */
@@ -143,5 +145,24 @@ test("Schreibschrift mit Auf-und-ab-Bögen (un, m, nun, ii, uuu) ist kein Kritze
     ii: [[0, 0], [0, H], [2, H], [3, 0], [3, H], [5, H], [6, 0], [6, H]],
     uuu: [[0, 0], [0, 8], [2, H], [5, 8], [6, 0], [6, H], [8, 8], [9, 0], [9, 8], [11, H], [14, 8], [15, 0], [15, H]],
   };
-  for (const [name, wp] of Object.entries(words)) for (const zoom of [1, 2.5, 4]) assert.equal(scribbleInfo(path(wp, zoom * 2), 1 / zoom), null, `${name} bei ${zoom * 100} %`);
+  for (const [name, wp] of Object.entries(words)) for (const zoom of [1, 2.5, 4]) assert.ok(noZig(scribbleInfo(path(wp, zoom * 2), 1 / zoom)), `${name} bei ${zoom * 100} %`);
+});
+
+/* Wort durchstreichen wie in GoodNotes: dichtes Auf-und-ab, das über das Wort wandert (Bildschirmaufnahme 16. Dez.) */
+const sweepOver = (x0: number, w: number, y0: number, h: number, legs: number, zoom = 1) =>
+  jitter(sample((t) => { const k = t * legs, fr = k - Math.floor(k), tri = Math.floor(k) % 2 ? 1 - fr : fr; return { x: (x0 + t * w + tri * 4) / zoom, y: (y0 + tri * h) / zoom }; }, legs * 30), 0.8 / zoom);
+const word = (x0: number, w: number, y0: number, h: number, zoom = 1): P[][] => Array.from({ length: 5 }, (_, i) =>
+  sample((t) => ({ x: (x0 + (i + 0.5) * (w / 5) + 3 * Math.sin(t * 6)) / zoom, y: (y0 + 2 + t * (h - 4)) / zoom }), 30)); // fünf Buchstaben
+test("dichtes Durchstreichen über ein Wort löscht das Wort (auch parallele Striche wie l)", () => {
+  for (const zoom of [1, 2, 4]) {
+    const sc = sweepOver(10, 70, 10, 26, 14, zoom), info = scribbleInfo(sc, 1 / zoom);
+    assert.ok(info, `erkannt bei ${zoom * 100} %`);
+    for (const letter of word(10, 70, 10, 26, zoom)) assert.ok(scribbleCovers(sc, info!, letter, (4 + 1) / zoom), `Buchstabe gelöscht bei ${zoom * 100} %`);
+  }
+});
+test("Schreibschrift (m, ii, nun) neben einem Wort löscht dieses nicht", () => {
+  const m = sample((t) => { const u = t * 3; return { x: 100 + u * 8, y: 36 - 22 * Math.abs(Math.sin(u * Math.PI)) }; }, 200), info = scribbleInfo(m);
+  if (info) for (const letter of word(10, 80, 10, 26)) assert.ok(!scribbleCovers(m, info, letter, 5), "Nachbarwort bleibt");
+  const touching = sample((t) => { const u = t * 4; return { x: 79 + u * 6, y: 36 - 24 * Math.abs(Math.sin(u * Math.PI)) }; }, 250), i2 = scribbleInfo(touching);
+  if (i2) for (const letter of word(10, 70, 10, 26)) assert.ok(!scribbleCovers(touching, i2, letter, 5), "angrenzendes Wort bleibt");
 });

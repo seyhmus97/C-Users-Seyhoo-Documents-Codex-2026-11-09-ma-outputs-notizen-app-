@@ -4,6 +4,10 @@ import { useRegisterSW } from "virtual:pwa-register/react";
 import NoteCanvas, { flushNote, kvAll, kvDel, kvGet, kvReplaceAll, kvSet, rasterKey } from "./NoteCanvas";
 import { saveFile } from "./saveFile";
 import Tutorial, { openTutorial } from "./Tutorial";
+import { applyLook, useLookState } from "./look";
+import NewNoteDialog from "./NewNoteDialog";
+import LookPicker from "./LookPicker";
+import { setPendingFormat } from "./pageFormat";
 
 const toB64 = (b: ArrayBuffer) => { let s = ""; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
 const fromB64 = (t: string) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0)).buffer;
@@ -99,6 +103,8 @@ export default function App() {
   };
   const [q, setQ] = useState("");
   const [libraryMenu, setLibraryMenu] = useState(false);
+  const [lookOpen, setLookOpen] = useState(false);
+  const [newNote, setNewNote] = useState<{ parent: string | null } | null>(null);
   const [edit, setEdit] = useState<string | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
   // Kontextmenü eines Eintrags: schwebt direkt am Eintrag (⋯, Rechtsklick oder Gedrückthalten) und nennt ihn in der Kopfzeile
@@ -126,6 +132,8 @@ export default function App() {
     media.addEventListener?.("change", update);
     return () => media.removeEventListener?.("change", update);
   }, []);
+  const lookState = useLookState();
+  useEffect(() => { applyLook(lookState.look, lookState.accent, darkMode); }, [lookState.look, lookState.accent, darkMode]);
   useEffect(() => {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";
     try { localStorage.setItem("notizraum-theme", theme); } catch { /* app theme still works for this session */ }
@@ -186,12 +194,13 @@ export default function App() {
   const endLongPress = () => { const l = longPress.current; if (l && !l.fired) { clearTimeout(l.timer); longPress.current = null; } };
   /** true, wenn der folgende Klick zum Gedrückthalten gehört (dann Notiz/Ordner nicht zusätzlich öffnen) */
   const consumeLongPress = () => { const fired = !!longPress.current?.fired; longPress.current = null; return fired; };
-  const add = (parentId: string | null, type: "folder" | "note") => {
+  const add = (parentId: string | null, type: "folder" | "note", named?: string) => {
     const id = uid(), d = parentId ? depthOf(byId(parentId)!) + 1 : 0;
-    const name = type === "note" ? "Neues Thema" : d === 0 ? "Neues Semester" : d === 1 ? "Neues Fach" : "Neuer Ordner";
+    const name = named ?? (type === "note" ? "Neues Thema" : d === 0 ? "Neues Semester" : d === 1 ? "Neues Fach" : "Neuer Ordner");
     setNodes((ns) => [...ns.map((n) => (n.id === parentId ? { ...n, open: true } : n)), { id, parentId, type, name, ...(type === "folder" ? { color: FOLDER_COLORS[d % FOLDER_COLORS.length], icon: d === 0 ? "🎓" : "📚" } : {}) }]);
     setEdit(id); closeMenu();
     if (type === "note") setActive(id);
+    return id;
   };
   const remove = (id: string) => {
     const ids = [id, ...desc(id)];
@@ -412,6 +421,16 @@ export default function App() {
         <img src={import.meta.env.BASE_URL + "notizraum-logo.svg"} alt="XNTS" className="xnts-home__logo" />
         <label className="xnts-home__search"><span aria-hidden="true">⌕</span><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Notizen und Ordner suchen" aria-label="Notizen und Ordner suchen" />{q && <button type="button" aria-label="Suche leeren" onClick={() => setQ("")}>×</button>}</label>
         <div className="notiz-library-more-wrap">
+          <button type="button" className="xnts-home__iconbtn" aria-haspopup="dialog" aria-expanded={lookOpen} onClick={() => { setLookOpen((v) => !v); setLibraryMenu(false); }} title="Darstellung: Thema und Akzentfarbe" aria-label="Darstellung">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
+          </button>
+          {lookOpen && <div className="notiz-library-more-menu xnts-home__menu xnts-home__look" role="dialog" aria-label="Darstellung" onKeyDown={(e) => { if (e.key === "Escape") setLookOpen(false); }}>
+            <strong>Darstellung</strong>
+            <LookPicker dark={darkMode} onDark={(d) => setTheme(d ? "dark" : "light")} />
+          </div>}
+        </div>
+        <button type="button" className="xnts-home__new" onClick={() => { setNewNote({ parent: homeFolder ?? null }); setLibraryMenu(false); setLookOpen(false); }}>＋ Neu</button>
+        <div className="notiz-library-more-wrap">
           <button type="button" className="xnts-home__iconbtn" aria-haspopup="menu" aria-expanded={libraryMenu} onClick={() => setLibraryMenu((v) => !v)} title="Mehr" aria-label="Mehr">⋯</button>
           {libraryMenu && <div className="notiz-library-more-menu xnts-home__menu" role="menu" onKeyDown={(e) => { if (e.key === "Escape") setLibraryMenu(false); }}>
             <button role="menuitem" onClick={() => { setLibraryMenu(false); backup(); }}>Backup speichern</button>
@@ -437,7 +456,7 @@ export default function App() {
             {found && <span><i aria-hidden="true">›</i><b>Suche „{q.trim()}“</b></span>}
           </nav>
           {!found && <div className="xnts-home__add">
-            <button type="button" className="is-primary" onClick={() => { add(folder?.id ?? null, "note"); setEdit(null); setHome(false); }}>＋ Notiz</button>
+            <button type="button" className="is-primary" onClick={() => setNewNote({ parent: folder?.id ?? null })}>＋ Notiz</button>
             <button type="button" onClick={() => add(folder?.id ?? null, "folder")}>＋ Ordner</button>
           </div>}
         </div>
@@ -462,6 +481,13 @@ export default function App() {
         </div>)}</div></>}
         {!folders.length && !notes.length && <div className="xnts-home__empty">{found ? <><strong>Keine Treffer</strong><p>Versuche einen anderen Suchbegriff.</p></> : <><strong>Dieser Ordner ist leer</strong><p>Lege mit „＋ Notiz“ eine Notiz oder mit „＋ Ordner“ einen Unterordner an.</p></>}</div>}
       </div>
+      {newNote && <NewNoteDialog onCancel={() => setNewNote(null)} onCreate={(name, size, orient, paper) => {
+        const parent = newNote.parent && byId(newNote.parent) ? newNote.parent : null;
+        setNewNote(null);
+        const id = add(parent, "note", name);
+        setPendingFormat(id, { size, orient }, paper);
+        setEdit(null); setHome(false);
+      }} />}
     </section>;
   };
   const hits = q.trim() ? nodes.filter((n) => n.name.toLowerCase().includes(q.trim().toLowerCase())) : null;

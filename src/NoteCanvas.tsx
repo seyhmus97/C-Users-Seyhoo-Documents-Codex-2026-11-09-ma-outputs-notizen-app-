@@ -28,6 +28,9 @@ import { formulaPts, looksLikeLetter, recognizeFormula, recognizeShape, stripEnd
 import { canMerge, cropOf, mergeBlocks, MIN_PART, partOf, splitBlocks, suggestSplit, type Crop } from "./pageSplit";
 import { haloShadow, inkHalo, type InkMode } from "./inkContrast";
 import { scribbleCovers, scribbleCoversRect, scribbleInfo, shouldAttemptScribbleErase } from "./scribble";
+import { exportScale, isFormat, pageHeightUnits, takePendingFormat, type PageFormat } from "./pageFormat";
+import { useLookState } from "./look";
+import LookPicker from "./LookPicker";
 
 type PdfJsModule = typeof import("pdfjs-dist");
 let pdfjsPromise: Promise<PdfJsModule> | undefined;
@@ -44,22 +47,26 @@ const loadPdfJs = (): Promise<PdfJsModule> => {
 const HL_OPACITY_LIGHT = 0.38, HL_OPACITY_DARK = 0.4;
 /** Karo-Raster (Vorlage „Kariert“): Kästchen ≈ 5 mm, Linienfarbe wie Goodnotes (Dunkelmodus unverändert) */
 const GRID_PX = 19, GRID_INK = (dark: boolean) => (dark ? "#334155" : "#D0D1D2");
+/** Größter Maßstab (≤ want) für eine w×h-Zeichenfläche: iPadOS erlaubt höchstens 16,7 Mio. Pixel und 8192 px Kantenlänge. */
+const maxCanvasScale = (w: number, h: number, want: number) => Math.max(0.1, Math.min(want, 8192 / Math.max(1, w, h), Math.sqrt(16_000_000 / Math.max(1, w * h))));
 const PAGE_W = 794, MIN_GAP = 16, SPACE_STEP = 200, TAIL_GROW = 1200, MIN_Z = 0.25, MAX_Z = 8; // 25–800 %: feine Details beim Zeichnen (PDF-Raster bleibt bei 3× gedeckelt, Tinte bleibt scharf)
 type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "line" | "text" | "tape" | "laser" | "sticky" | "space";
 type TapeMode = "rechteck" | "gerade" | "drehung" | "freihand";
 // Shape, recognizeShape, stripEndHooks: siehe shapeRecognition.ts
-type Tpl = "blank" | "lined" | "grid" | "dots";
-type LineStyle = "solid" | "dashed" | "fineDashed" | "dotted" | "arrow" | "dashedArrow" | "dottedArrow";
+type Tpl = "blank" | "lined" | "grid" | "dots" | "mm"; // mm: Millimeterpapier (Vorlage „Neue Notiz“)
+type LineStyle = "solid" | "dashed" | "fineDashed" | "dotted" | "arrow" | "dashedArrow" | "dottedArrow" | "dashdot" | "dash2dot" | "dashdotArrow" | "wavy"; // dashdot/dash2dot/wavy: DIN ISO 128 (Mittellinie, Umrisslinie angrenzender Teile, Freihand-/Bruchlinie)
 type ThemePreference = "system" | "light" | "dark";
 type Pt = { x: number; y: number; p: number };
 // y ist RELATIV zum Block → Notizen wandern mit, wenn davor Platz eingefügt wird
-type Stroke = { id: string; blockId: string; tool: "pen" | "highlighter"; color: string; size: number; pts: Pt[]; raw?: boolean; penKind?: PenKind; lineStyle?: LineStyle; auto?: boolean; fill?: boolean; tape?: TapeMode; st?: number; art?: true }; // art: im Zeichnen-Modus entstanden → echte Farbe ohne Sichtbarkeits-Umriss · raw: Formen (Ecken) nicht glätten · auto: von der Automatik/„Halten“ begradigt, Winkel NICHT von Hand eingestellt → die Schaltbildhilfe darf ihn ausrichten
+type Stroke = { id: string; blockId: string; tool: "pen" | "highlighter"; color: string; size: number; pts: Pt[]; raw?: boolean; penKind?: PenKind; lineStyle?: LineStyle; auto?: boolean; fill?: boolean; tape?: TapeMode; st?: number; art?: true; anchor?: true }; // anchor: verankert – Lasso kann es kopieren, aber nicht verschieben/löschen // art: im Zeichnen-Modus entstanden → echte Farbe ohne Sichtbarkeits-Umriss · raw: Formen (Ecken) nicht glätten · auto: von der Automatik/„Halten“ begradigt, Winkel NICHT von Hand eingestellt → die Schaltbildhilfe darf ihn ausrichten
 type PenProfile = { id: string; name: string; kind: PenKind; color: string; size: number; strength?: number }; // strength 0–100 (50 = Standard): Druckstärke, Härte bzw. Deckkraft
 type Block = { id: string; kind: "pdf" | "blank"; height: number; gap: number; docId?: string; pageNum?: number; crop?: Crop }; // crop: nur ein Ausschnitt der PDF-Seite (geteilte Seite)
 // Textfeld: y ist (wie bei Strichen) RELATIV zur Oberkante des Blocks → wandert beim Platz-Einfügen mit
 interface TextField { id: string; blockId: string; art?: true; text: string; x: number; y: number; width: number; height: number; fontSize: number; color: string; role?: "function"; functionExpression?: string; functionCurves?: CurveFlags[]; plotHidden?: boolean; plotDx?: number; plotDy?: number; plotW?: number; plotH?: number } // plot*: Funktionsfenster – Versatz und Größe in Seiteneinheiten
 /** Eingefügtes Bild: frei verschieb-/skalierbar; x/y relativ zum Block wie Striche. Die Bilddaten liegen einmal in IndexedDB („img:“+assetId). */
-type ImageItem = { id: string; blockId: string; assetId: string; x: number; y: number; w: number; h: number; tint?: string }; // tint: Bild einfärben (z. B. kopierter PDF-Ausschnitt)
+type ImageItem = { id: string; blockId: string; assetId: string; x: number; y: number; w: number; h: number; tint?: string; crop?: ImgCrop; anchor?: true; free?: true };
+/** Zuschnitt eines Bildes als Anteil des Originals (0–1) – zerstörungsfrei, „Zurücksetzen“ holt das ganze Bild zurück */
+type ImgCrop = { x: number; y: number; w: number; h: number }; // tint: Bild einfärben (z. B. kopierter PDF-Ausschnitt)
 /** Notizzettel: verschiebbar, einklappbar, eigene Farbe; x/y relativ zum Block wie Striche */
 type Sticky = { id: string; blockId: string; x: number; y: number; w: number; text: string; color: string; folded?: boolean };
 /** Audioaufnahme zur Notiz; die Tondaten liegen in IndexedDB („audio:“+id) */
@@ -82,7 +89,30 @@ const LINE_STYLES: { id: LineStyle; label: string; title: string }[] = [
   { id: "arrow", label: "────›", title: "Pfeil" },
   { id: "dashedArrow", label: "– – ›", title: "Gestrichelter Pfeil" },
   { id: "dottedArrow", label: "···›", title: "Gepunkteter Pfeil" },
+  { id: "dashdot", label: "—·—", title: "Strichpunktlinie (Mittellinie)" },
+  { id: "dash2dot", label: "—··—", title: "Strich-Zweipunktlinie" },
+  { id: "dashdotArrow", label: "—·›", title: "Strichpunkt-Pfeil" },
+  { id: "wavy", label: "∿∿", title: "Freihandlinie (Bruchkante)" },
 ];
+/** Linienarten nach DIN ISO 128 für TM- und Bauteilzeichnungen: Art + Breite (schmal ≈ 0,35 mm, breit ≈ 0,7 mm) */
+const DIN_LINES: { id: string; style: LineStyle; size: number; name: string; use: string }[] = [
+  { id: "breit", style: "solid", size: 2.6, name: "Volllinie, breit", use: "sichtbare Kanten und Umrisse" },
+  { id: "schmal", style: "solid", size: 1.3, name: "Volllinie, schmal", use: "Maß-, Hilfs- und Schraffurlinien" },
+  { id: "strich", style: "dashed", size: 1.3, name: "Strichlinie, schmal", use: "verdeckte Kanten" },
+  { id: "strichpunkt", style: "dashdot", size: 1.3, name: "Strichpunktlinie, schmal", use: "Mittel- und Symmetrielinien" },
+  { id: "zweipunkt", style: "dash2dot", size: 1.3, name: "Strich-Zweipunktlinie, schmal", use: "angrenzende Teile, Grenzstellungen" },
+  { id: "freihand", style: "wavy", size: 1.3, name: "Freihandlinie, schmal", use: "Bruchkanten, Teilansichten" },
+];
+/** Freihandlinie: sanfte Welle zwischen Start und Ende (nur Anzeige – gespeichert bleiben die zwei Endpunkte, der Winkel lässt sich weiter ändern) */
+const wavePts = (a: Pt, b: Pt, size: number): Pt[] => {
+  const len = Math.hypot(b.x - a.x, b.y - a.y), ux = (b.x - a.x) / (len || 1), uy = (b.y - a.y) / (len || 1);
+  const amp = Math.max(2.2, size * 1.4), wl = Math.max(18, size * 12), steps = Math.max(8, Math.ceil(len / 3)), out: Pt[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = (i / steps) * len, w = Math.sin((t / wl) * Math.PI * 2) * amp * Math.min(1, t / (wl / 2), (len - t) / (wl / 2));
+    out.push({ x: a.x + ux * t - uy * w, y: a.y + uy * t + ux * w, p: a.p });
+  }
+  return out;
+};
 const readPenProfiles = (): PenProfile[] => {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem("notizraum-pen-profiles") ?? "null");
@@ -97,13 +127,15 @@ const readPenProfiles = (): PenProfile[] => {
   return DEFAULT_PENS;
 };
 const hasArrow = (style: LineStyle | undefined) => !!style?.toLowerCase().includes("arrow");
-const dashFor = (style: LineStyle | undefined) => style === "fineDashed" ? [4, 3.5] : style?.toLowerCase().includes("dotted") ? [1.5, 5] : style?.toLowerCase().includes("dashed") ? [10, 7] : [];
+const dashFor = (style: LineStyle | undefined) => style === "dashdot" || style === "dashdotArrow" ? [16, 5, 0.1, 5] : style === "dash2dot" ? [16, 4, 0.1, 4, 0.1, 4] : style === "fineDashed" ? [4, 3.5] : style?.toLowerCase().includes("dotted") ? [1.5, 5] : style?.toLowerCase().includes("dashed") ? [10, 7] : [];
 /** Stricharten für die Handschrift (Stift-Kontextleiste) */
 const PEN_STROKE_STYLES: { id: LineStyle; title: string }[] = [
   { id: "solid", title: "Durchgezogen" },
   { id: "dashed", title: "Gestrichelt" },
   { id: "fineDashed", title: "Fein gestrichelt" },
   { id: "dotted", title: "Gepunktet" },
+  { id: "dashdot", title: "Strichpunkt (DIN)" },
+  { id: "dash2dot", title: "Strich-Zweipunkt (DIN)" },
 ];
 
 /* ───────── Mini-IndexedDB (Key-Value) ───────── */
@@ -281,7 +313,8 @@ const IOS_PALM_REVERT_MS = 400; // iPad: Ballen landet meist kurz VOR dem Stift 
 const INK_OVERSCAN_X = 96, INK_OVERSCAN_Y = 360; // Zeichenebene ragt über den sichtbaren Ausschnitt hinaus (CSS-px), siehe draw()
 const TOUCH_SLOP = 3;      // Fingerbewegung startet fast sofort das Verschieben
 const PINCH_LOCK = 0.04;   // Zwei-Finger-Geste: erst ab 4 % Abstandsänderung zoomen, darunter nur verschieben
-const A4_H = 1123;         // A4-Höhe bei Seitenbreite 794 px (identisch mit den Seiten des PDF-Exports)
+const A4_H = 1123;
+const MM_PX = 3.8, MM_FINE = "#f8e5dd", MM_MID = "#f0c6b5", MM_MAJOR = "#e6a68e"; // Millimeterpapier         // A4-Höhe bei Seitenbreite 794 px (identisch mit den Seiten des PDF-Exports)
 // k > 1: großzügiger, z. B. für den zweiten Finger einer Zoomgeste (Daumen melden oft größere Kontaktflächen)
 // iPad/iPhone (Safari/WebKit) melden die Kontaktfläche eines normalen Fingers deutlich größer (oft 40–50 px statt ~10–20 px
 // unter Windows). Mit den Windows-Schwellen galt dort JEDER Finger als Handballen – Verschieben und Zoomen gingen gar nicht.
@@ -295,7 +328,7 @@ type TouchGesture = {
   pinch?: { d0: number; z0: number; docX: number; docY: number; locked: boolean };
 };
 // Globale Zwischenablage auf Modul-Ebene (überlebt Notizwechsel); ABSOLUTE Koordinaten, blockId ""
-type ClipImage = { assetId: string; x: number; y: number; w: number; h: number; tint?: string }; // absolute Koordinaten
+type ClipImage = { assetId: string; x: number; y: number; w: number; h: number; tint?: string; crop?: ImgCrop }; // absolute Koordinaten
 const sharedClip: { noteId: string; strokes: Stroke[]; texts: TextField[]; images: ClipImage[] } = { noteId: "", strokes: [], texts: [], images: [] };
 let clipWrite: Promise<void> = Promise.resolve();
 const clipSize = () => sharedClip.strokes.length + sharedClip.texts.length + sharedClip.images.length;
@@ -305,6 +338,13 @@ const persistClip = () => { // Arrays werden nie verändert, nur ersetzt → der
 };
 const textH = (t: TextField) => Math.max(t.height, t.fontSize * 1.5); // tatsächliche Höhe der textarea
 const cloneText = (t: TextField): TextField => ({ ...t, id: uid() });
+const FULL_CROP: ImgCrop = { x: 0, y: 0, w: 1, h: 1 };
+/** Bild in Export/Druck zeichnen – mit Zuschnitt nur den gewählten Ausschnitt */
+const drawImg = (ctx: CanvasRenderingContext2D, src: CanvasImageSource, sw: number, sh: number, im: { x: number; w: number; h: number; crop?: ImgCrop }, y: number) => {
+  const c = im.crop;
+  if (!c) ctx.drawImage(src, im.x, y, im.w, im.h);
+  else ctx.drawImage(src, c.x * sw, c.y * sh, c.w * sw, c.h * sh, im.x, y, im.w, im.h);
+};
 const cloneStroke = (s: Stroke): Stroke => ({ ...s, id: uid(), pts: s.pts.map((p) => ({ ...p })) });
 const bbCache = new WeakMap<Stroke, { x0: number; x1: number; y0: number; y1: number }>();
 const bbox = (s: Stroke) => {
@@ -579,6 +619,40 @@ function ColorMixer({ initial, onConfirm, onCancel }: { initial: string; onConfi
   </div>;
 }
 
+/* ───────── Farbraster („Schablone“ wie bei iPadOS): 12 Farbtöne × 9 Helligkeiten + Graureihe – antippen = sofort gewählt ───────── */
+const GRID_HUES = [210, 230, 262, 290, 330, 0, 14, 28, 42, 52, 80, 140];
+const COLOR_GRID: string[][] = [
+  Array.from({ length: 12 }, (_, i) => hsvToHex(0, 0, 1 - i / 11)),
+  ...[[0.18, 1], [0.32, 1], [0.48, 1], [0.66, 1], [0.85, 1], [1, 0.95], [1, 0.78], [1, 0.6], [1, 0.42]].map(([sat, val]) => GRID_HUES.map((h) => hsvToHex(h, sat, val))),
+];
+function ColorGrid({ current, onPick }: { current: string; onPick: (hex: string) => void }) {
+  return <div className="xnts-cgrid" role="grid" aria-label="Farbraster">
+    {COLOR_GRID.map((row, r) => <div key={r} role="row" className="xnts-cgrid__row">{row.map((c) =>
+      <button key={c + r} type="button" role="gridcell" className="xnts-cgrid__cell" aria-label={`Farbe ${c}`} aria-pressed={c === current.toLowerCase()} style={{ background: c }} onClick={() => onPick(c)} />)}</div>)}
+  </div>;
+}
+/** Regler: Rot/Grün/Blau oder Hex-Code genau einstellen, mit „Übernehmen“ */
+function ColorSliders({ initial, onConfirm }: { initial: string; onConfirm: (hex: string) => void }) {
+  const toRgb = (h: string) => { const n = parseInt((/^#?([0-9a-f]{6})$/i.exec(h.trim())?.[1]) ?? "1f2937", 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+  const [rgb, setRgb] = useState(() => toRgb(initial));
+  const hex = "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
+  const [text, setText] = useState(hex);
+  useEffect(() => { setText(hex); }, [hex]);
+  return <div className="xnts-csliders">
+    {(["Rot", "Grün", "Blau"] as const).map((l, i) => <label key={l} className="xnts-csliders__row">
+      <span>{l}</span>
+      <input type="range" min={0} max={255} value={rgb[i]} aria-label={l} onChange={(e) => setRgb((c) => c.map((v, j) => (j === i ? +e.target.value : v)))}
+        style={{ background: `linear-gradient(90deg, rgb(${rgb.map((v, j) => (j === i ? 0 : v)).join(",")}), rgb(${rgb.map((v, j) => (j === i ? 255 : v)).join(",")}))` }} />
+      <b>{rgb[i]}</b>
+    </label>)}
+    <div className="xnts-mixer__foot">
+      <span className="xnts-mixer__preview" style={{ background: hex }} aria-hidden="true" />
+      <input className="xnts-csliders__hex" value={text} aria-label="Hex-Code" onChange={(e) => { setText(e.target.value); const m = /^#?([0-9a-f]{6})$/i.exec(e.target.value.trim()); if (m) setRgb(toRgb(m[1])); }} />
+      <button type="button" className="xnts-mixer__btn is-primary" onClick={() => onConfirm(hex)}>Übernehmen</button>
+    </div>
+  </div>;
+}
+
 /* ───────── Hauptkomponente ───────── */
 /** Schmale eigene Bildlaufleiste für die Notizfläche. Sie reagiert nur auf die Maus: Die native Leiste am rechten Rand
  *  wurde von aufliegenden Handballen „gegriffen“ und ließ die Seite springen (vor allem nahe am rechten Tabletrand). */
@@ -632,6 +706,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const [lineStyle, setLineStyle] = useState<LineStyle>(() => { try { const v = JSON.parse(localStorage.getItem("xnts-pen-line-style") ?? "null"); return [...PEN_STROKE_STYLES, ...LINE_STYLES].some((l) => l.id === v) ? v : "solid"; } catch { return "solid"; } });
   useEffect(() => { try { localStorage.setItem("xnts-pen-line-style", JSON.stringify(lineStyle)); } catch { /* nur für diese Sitzung */ } }, [lineStyle]);
   const [tpl, setTplState] = useState<Tpl>("blank");
+  // Seitenformat der Notiz (Neue Notiz: A5/A4/A3/Letter/Endlos, hoch/quer). Fehlt es (alle älteren Notizen), gilt A4 hoch wie bisher.
+  const [fmt, setFmt] = useState<PageFormat | undefined>(undefined);
+  const fmtRef = useRef(fmt); fmtRef.current = fmt;
+  const pageH = pageHeightUnits(fmt), endless = fmt?.size === "Endlos";
   const [color, setColor] = useState(() => startPen.color ?? COLORS[0]);
   const [size, setSize] = useState(() => startPen.size ?? 2.5);
   // Schriftgröße für neue Textfelder: eigene Einstellung (nicht mehr an die Stiftgröße gekoppelt), bleibt gespeichert, bis man sie ändert
@@ -677,6 +755,22 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const [functionAnchor, setFunctionAnchor] = useState<{ x: number; y: number } | null>(null);
   const [functionMenuOpen, setFunctionMenuOpen] = useState(false);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  // Glas-Leiste: ☰-Menü, weitere Werkzeuge und Zoom klappen in der Zeile auf; Kompakt zeigt die Werkzeug-Optionen direkt in der Zeile
+  const { layout: barLayout } = useLookState();
+  const [navOpen, setNavOpen] = useState(false), [moreOpen, setMoreOpen] = useState(false), [zoomOpen, setZoomOpen] = useState(false);
+  const [wideBar, setWideBar] = useState(() => window.matchMedia?.("(min-width: 1280px)").matches ?? true);
+  useEffect(() => {
+    const m = window.matchMedia?.("(min-width: 1280px)");
+    if (!m) return;
+    const on = () => setWideBar(m.matches);
+    m.addEventListener?.("change", on);
+    return () => m.removeEventListener?.("change", on);
+  }, []);
+  // Ruhezustand: beim Schreiben schrumpft die Leiste auf das Nötigste (aktives Werkzeug, Rückgängig, Zoom, Titel).
+  // Nur über ein Attribut am DOM – kein React-Neuzeichnen beim Stiftaufsetzen, und die Höhe bleibt gleich (Papier springt nicht).
+  const barRef = useRef<HTMLElement>(null);
+  const wakeBar = useCallback(() => { const b = barRef.current; if (b && b.dataset.idle !== "false") b.dataset.idle = "false"; }, []);
+  const restBar = useCallback(() => { const b = barRef.current; if (b && b.dataset.idle !== "true") b.dataset.idle = "true"; }, []);
   const functionMenuTriggerRef = useRef<HTMLDivElement>(null);
   const viewMenuTriggerRef = useRef<HTMLDivElement>(null);
   const functionMenuPanelRef = useRef<HTMLDivElement>(null);
@@ -692,13 +786,6 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     document.addEventListener("pointerdown", closeOutside);
     return () => document.removeEventListener("pointerdown", closeOutside);
   }, [functionMenuOpen, viewMenuOpen]);
-  const collapseKey = compact ? "xnts-study-toolbar-collapsed" : "notizraum-toolbar-collapsed";
-  const [toolbarCollapsed, setToolbarCollapsed] = useState(() => {
-    try {
-      const saved = localStorage.getItem(collapseKey);
-      return saved === null ? compact || window.matchMedia("(max-width: 1279px)").matches : saved === "true"; // Lernraum: standardmäßig schmale Leiste
-    } catch { return !!compact || window.matchMedia("(max-width: 1279px)").matches; }
-  });
   // Fokusmodus: Werkzeugleiste und Banner verschwinden, eine kleine schwebende Leiste bleibt → maximale Notizfläche
   const focusKey = compact ? "xnts-study-focus" : "xnts-focus";
   const [focus, setFocus] = useState(() => { try { return localStorage.getItem(focusKey) === "true"; } catch { return false; } });
@@ -747,6 +834,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const cur = useRef<Stroke | null>(null);
   const lasso = useRef<{ x: number; y: number }[] | null>(null);
   const lastLasso = useRef<{ x: number; y: number }[] | null>(null); // letzte Lasso-Schleife (absolut) – für „PDF-Ausschnitt kopieren“
+  const pasteAt = useRef<{ x: number; y: number; t: number } | null>(null); // mit dem Lasso auf freie Stelle getippt → dort einfügen
+  const lastPaste = useRef<{ x: number; y: number; n: number } | null>(null); // gleiche Stelle mehrfach → leicht versetzt
   const sel = useRef<Set<string>>(new Set());
   const drag = useRef<{ x: number; y: number } | null>(null);
   const dragOff = useRef({ x: 0, y: 0 });
@@ -760,6 +849,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const [audioClips, setAudioClips] = useState<AudioClip[]>([]);
   const audioRef = useRef<AudioClip[]>([]); audioRef.current = audioClips;
   const [selImg, setSelImg] = useState<string | null>(null); // ausgewähltes Bild (nur mit dem Lasso)
+  // Zuschneiden: Entwurf des Ausschnitts (Anteile 0–1 des ganzen Bildes) und festes Seitenverhältnis (Breite/Höhe) oder frei
+  const [cropEdit, setCropEdit] = useState<{ id: string; c: ImgCrop; aspect: number | null } | null>(null);
+  useEffect(() => { if (cropEdit && selImg !== cropEdit.id) setCropEdit(null); }, [selImg, cropEdit]);
   const [imgUrls, setImgUrls] = useState<Record<string, string>>({});
   /** Offener Seitenauswahl-Dialog (Import eines Dokuments oder Export der Notiz) */
   const [pageDialog, setPageDialog] = useState<null | {
@@ -897,7 +989,6 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   useEffect(() => { try { localStorage.setItem("xnts-paper-white", String(paperWhite)); } catch { /* nur für diese Sitzung */ } }, [paperWhite]);
   useEffect(() => { try { localStorage.setItem("notizraum-circuit-assist", String(circuitAssistEnabled)); } catch { /* preference still works for this session */ } }, [circuitAssistEnabled]);
   useEffect(() => { try { localStorage.setItem("notizraum-scribble-erase", String(scribbleEraseEnabled)); } catch { /* preference still works for this session */ } }, [scribbleEraseEnabled]);
-  useEffect(() => { try { localStorage.setItem(collapseKey, String(toolbarCollapsed)); } catch { /* preference still works for this session */ } }, [toolbarCollapsed, collapseKey]);
   useEffect(() => { try { localStorage.setItem("notizraum-custom-colors", JSON.stringify(customColors)); } catch { /* palette still works for this session */ } }, [customColors]);
   // Ausgeblendete Grundfarben (Grundfarben lassen sich aus der Palette entfernen, eigene Farben werden gelöscht)
   const [hiddenColors, setHiddenColors] = useState<string[]>(() => {
@@ -906,7 +997,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   useEffect(() => { try { localStorage.setItem("xnts-hidden-colors", JSON.stringify(hiddenColors)); } catch { /* nur für diese Sitzung */ } }, [hiddenColors]);
   const [paletteEdit, setPaletteEdit] = useState(false); // Farbfenster im Löschmodus (× an jedem Farbpunkt)
   useEffect(() => { if (!colorMenu) setPaletteEdit(false); }, [colorMenu]);
-  const [mixOpen, setMixOpen] = useState(false); // „Eigene Farbe mischen“ ist aufgeklappt
+  const [, setMixOpen] = useState(false); // „Eigene Farbe mischen“ ist aufgeklappt
+  const [colorTab, setColorTab] = useState<"raster" | "spektrum" | "regler">("raster"); // Farbfenster: Raster | Spektrum | Regler
   useEffect(() => { setMixOpen(false); }, [colorMenu]);
   useEffect(() => { try { localStorage.setItem("notizraum-pressure-sensitivity", String(pressureSensitivity)); } catch { /* sensitivity still works for this session */ } }, [pressureSensitivity]);
   useEffect(() => {
@@ -1136,10 +1228,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       const top = tops[b.id];
       const y0 = b.kind === "blank" ? top : top + b.height, y1 = top + b.height + (b.kind === "blank" ? 0 : b.gap);
       if (b.kind === "pdf" && b.gap <= MIN_GAP) continue;
-      for (let y = y0 + A4_H; y < y1 - 1; y += A4_H) out.push(y);
+      if (endless) continue; // Endlos-Papier: keine Seitengrenzen
+      for (let y = y0 + pageH; y < y1 - 1; y += pageH) out.push(y);
     }
     return out;
-  }, [blocks, tops]);
+  }, [blocks, tops, pageH, endless]);
   const blocksRef = useRef(blocks); blocksRef.current = blocks;
   useEffect(() => { // Seitenbeschriftungen einmal je PDF laden (für die Seitenliste)
     let alive = true;
@@ -1172,7 +1265,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
 
   /* ───── Speichern / Laden ───── */
   const save = useCallback(async () => {
-    try { if ((window as unknown as { restoring?: boolean }).restoring) return true; await kvSet("note:" + noteId, { blocks: blocksRef.current, strokes: strokes.current, texts: textFields.current, images: imagesRef.current, stickies: stickiesRef.current, audio: audioRef.current, tpl: tplRef.current }); setSaved(loadWarn.current || "Gespeichert"); return true; }
+    try { if ((window as unknown as { restoring?: boolean }).restoring) return true; await kvSet("note:" + noteId, { blocks: blocksRef.current, strokes: strokes.current, texts: textFields.current, images: imagesRef.current, stickies: stickiesRef.current, audio: audioRef.current, tpl: tplRef.current, ...(fmtRef.current ? { fmt: fmtRef.current } : {}) }); setSaved(loadWarn.current || "Gespeichert"); return true; }
     catch (err) {
       if (isQuotaError(err)) {
         setSaved("Speicher voll – NICHT gespeichert!");
@@ -1182,13 +1275,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     }
   }, [noteId]);
   const markDirty = useCallback(() => { setSaved("Speichert …"); clearTimeout(timer.current); timer.current = setTimeout(save, 600); }, [save]);
-  useEffect(() => { if (loaded.current) markDirty(); }, [blocks, tpl, markDirty]);
+  useEffect(() => { if (loaded.current) markDirty(); }, [blocks, tpl, fmt, markDirty]);
   useEffect(() => {
     let loadNote = "";
     (async () => {
       navigator.storage?.persist?.(); // verhindert, dass iPadOS/Browser die Daten selbständig löscht
       try {
-        const st = await kvGet<{ blocks: Block[]; strokes: Stroke[]; texts?: TextField[]; images?: ImageItem[]; stickies?: Sticky[]; audio?: AudioClip[]; tpl?: Tpl }>("note:" + noteId);
+        const st = await kvGet<{ blocks: Block[]; strokes: Stroke[]; texts?: TextField[]; images?: ImageItem[]; stickies?: Sticky[]; audio?: AudioClip[]; tpl?: Tpl; fmt?: PageFormat }>("note:" + noteId);
         if (st?.blocks?.length) {
           let unreadable = 0;
           for (const id of new Set(st.blocks.map((b) => b.docId).filter(Boolean) as string[])) {
@@ -1203,7 +1296,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             } catch { unreadable++; }
           }
           if (unreadable) loadNote = unreadable === 1 ? "1 PDF konnte nicht gelesen werden – Notiz ohne diese PDF geladen" : `${unreadable} PDFs konnten nicht gelesen werden – Notiz ohne sie geladen`;
-          strokes.current = st.strokes; textFields.current = st.texts ?? []; imagesRef.current = Array.isArray(st.images) ? st.images : []; stickiesRef.current = Array.isArray(st.stickies) ? st.stickies : []; setAudioClips(Array.isArray(st.audio) ? st.audio : []); setBlocks(st.blocks); if (st.tpl) setTplState(st.tpl);
+          strokes.current = st.strokes; textFields.current = st.texts ?? []; imagesRef.current = Array.isArray(st.images) ? st.images : []; stickiesRef.current = Array.isArray(st.stickies) ? st.stickies : []; setAudioClips(Array.isArray(st.audio) ? st.audio : []); setBlocks(st.blocks); if (st.tpl) setTplState(st.tpl); if (isFormat(st.fmt)) setFmt(st.fmt);
+        } else { // ganz neue Notiz: Format und Papier aus „Neue Notiz“ übernehmen
+          const pf = takePendingFormat(noteId);
+          if (pf) {
+            const f: PageFormat = { size: pf.size, orient: pf.orient };
+            setFmt(f); setTplState(pf.paper);
+            if (f.orient === "quer" && f.size !== "Endlos") setBlocks([{ id: uid(), kind: "blank", height: pageHeightUnits(f) * 2, gap: 0 }]);
+          }
         }
         await clipWrite; // laufende Schreibvorgänge zuerst abwarten
         if (clipSize() === 0) { // nur nach einem Neustart aus der DB laden; im Speicher ist sonst alles aktueller
@@ -1318,9 +1418,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   /* ───── Zeichenebene (nur sichtbarer Ausschnitt) ───── */
   // Zero-Allocation: nur Zahlen und Indexschleifen, keine Arrays, Objekte oder Closures pro Aufruf
   const paint = (ctx: CanvasRenderingContext2D, s: Stroke, ox = 0, oy = 0, ink = s.color, taperStart = true, taperEnd = true, hlAlpha?: number) => {
-    const top = (topsRef.current[s.blockId] ?? 0) + oy, hl = s.tool === "highlighter", P = s.pts, n = P.length;
+    const top = (topsRef.current[s.blockId] ?? 0) + oy, hl = s.tool === "highlighter";
+    const P = s.lineStyle === "wavy" && s.pts.length === 2 ? wavePts(s.pts[0], s.pts[1], s.size) : s.pts, n = P.length;
     const dash = dashFor(s.lineStyle);
-    const kind = s.penKind, shaped = !!s.raw || n < 3;
+    const kind = s.penKind, shaped = !!s.raw || n < 3 || P !== s.pts;
     // Breite je Stiftart: Kugelschreiber fast gleichmäßig, Füller nach Druck und Strichrichtung, Bleistift dünn
     const stF = (s.st ?? 50) / 50; // Stärke des Stifts: 1 = Standard
     const widthAt = (i: number, dx: number, dy: number) => {
@@ -1729,6 +1830,25 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     scRef.current?.scrollTo({ top: Math.max(0, (y - 60) * zoomRef.current), behavior: "smooth" });
     flash(`Platz unter Seite ${pdfPageLabel(b)} eingefügt · nochmal ＋ = mehr · Griff ⇕ ziehen = genau anpassen`);
   };
+  /** Alles innerhalb einer Lasso-Schleife auswählen (Striche zu mehr als der Hälfte, Textfelder ganz, Bilder mit Mitte/3 Ecken) */
+  const selectInPoly = (poly: { x: number; y: number }[]) => {
+    const hitS = strokes.current.filter((s) => { const a = absPts(s); return a.filter((p) => inPoly(p, poly)).length > a.length / 2; }).map((s) => s.id);
+    const hitT = textFields.current.filter((t) => { // Textfeld gilt als erfasst, wenn alle 4 Ecken seiner Box im Lasso liegen
+      const r = textRect(t);
+      return [{ x: r.x0, y: r.y0 }, { x: r.x1, y: r.y0 }, { x: r.x1, y: r.y1 }, { x: r.x0, y: r.y1 }].every((c) => inPoly(c, poly));
+    }).map((t) => t.id);
+    // Bilder: erfasst, wenn die Mitte oder mindestens drei Ecken im Lasso liegen
+    const hitI = imagesRef.current.filter((im) => {
+      const t = topsRef.current[im.blockId] ?? 0, cs = [{ x: im.x, y: t + im.y }, { x: im.x + im.w, y: t + im.y }, { x: im.x + im.w, y: t + im.y + im.h }, { x: im.x, y: t + im.y + im.h }];
+      return inPoly({ x: im.x + im.w / 2, y: t + im.y + im.h / 2 }, poly) || cs.filter((c) => inPoly(c, poly)).length >= 3;
+    }).map((im) => im.id);
+    if (!hitS.length && !hitT.length && hitI.length) { // nur Bild(er) umfahren: das oberste Bild mit eigenen Eckgriffen auswählen
+      sel.current = new Set(); setSelImg(hitI[hitI.length - 1]);
+      if (hitI.length > 1) flash("Mehrere Bilder umfahren · das oberste ist ausgewählt");
+    } else sel.current = new Set([...hitS, ...hitT, ...hitI]);
+  };
+  const isAnchoredId = (id: string) => !!(strokes.current.find((x) => x.id === id)?.anchor || imagesRef.current.find((x) => x.id === id)?.anchor);
+  const selHasAnchor = () => [...sel.current].some(isAnchoredId);
   const inPoly = (pt: { x: number; y: number }, poly: { x: number; y: number }[]) => {
     let c = false;
     for (let i = 0, j = poly.length - 1; i < poly.length; j = i++)
@@ -2388,7 +2508,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     } else if (useTool === "shape" || useTool === "line") { shapeA.current = d; buildShape(d); }
     else if (useTool === "eraser") { erase(d); eraseLast.current = d; }
     else {
-      const bb = selBox();
+      let bb = selBox();
+      if (bb && selHasAnchor() && d.x > bb.x0 - 24 / zoomRef.current && d.x < bb.x1 + 24 / zoomRef.current && d.y > bb.y0 - 34 / zoomRef.current && d.y < bb.y1 + 24 / zoomRef.current) {
+        // Verankertes bleibt liegen: beim Verschieben/Skalieren/Drehen nur den Rest der Auswahl nehmen (Kopieren nimmt weiterhin alles mit)
+        const kept = new Set([...sel.current].filter((id) => !isAnchoredId(id)));
+        if (!kept.size) { flash("Verankert – bleibt an seinem Platz · zum Verschieben erst „Anker lösen“"); schedule(); return; }
+        sel.current = kept; bb = selBox(); bump();
+      }
       const el = editableLine();
       const endHit = el ? [el.a, el.b].findIndex((p) => Math.hypot(d.x - p.x, d.y - p.y) < 18 / zoomRef.current) : -1;
       const h0 = bb && endHit < 0 ? handleAt(bb, d) : null;
@@ -2636,25 +2762,17 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       const p = lasso.current[0], r = 10 / zoomRef.current;
       const hit = [...strokes.current].reverse().find((s) => strokeHit(s, topsRef.current[s.blockId] ?? 0, p.x, p.y, r, 1.5));
       sel.current = hit ? new Set([hit.id]) : new Set();
+      if (!hit) { // verankertes Bild antippen (es nimmt selbst keine Stiftereignisse an, damit das Lasso darüber funktioniert)
+        const ai = [...imagesRef.current].reverse().find((im) => im.anchor && p.x >= im.x && p.x <= im.x + im.w && p.y >= (topsRef.current[im.blockId] ?? 0) + im.y && p.y <= (topsRef.current[im.blockId] ?? 0) + im.y + im.h);
+        if (ai) { setSelImg(ai.id); flash("Verankertes Bild · „Anker lösen“ zum Verschieben oder Skalieren"); }
+      }
       lastLasso.current = null;
+      pasteAt.current = hit ? null : { x: p.x, y: p.y, t: Date.now() }; // freie Stelle: „Einfügen“ setzt hier ein
       if (hit && lineEnds(hit)) flash("Linie ausgewählt · Endpunkt ziehen ändert den Winkel");
     } else if (lasso.current && lasso.current.length > 2) {
       const poly = lasso.current;
       lastLasso.current = poly;
-      const hitS = strokes.current.filter((s) => { const a = absPts(s); return a.filter((p) => inPoly(p, poly)).length > a.length / 2; }).map((s) => s.id);
-      const hitT = textFields.current.filter((t) => { // Textfeld gilt als erfasst, wenn alle 4 Ecken seiner Box im Lasso liegen
-        const r = textRect(t);
-        return [{ x: r.x0, y: r.y0 }, { x: r.x1, y: r.y0 }, { x: r.x1, y: r.y1 }, { x: r.x0, y: r.y1 }].every((c) => inPoly(c, poly));
-      }).map((t) => t.id);
-      // Bilder: erfasst, wenn die Mitte oder mindestens drei Ecken im Lasso liegen
-      const hitI = imagesRef.current.filter((im) => {
-        const t = topsRef.current[im.blockId] ?? 0, cs = [{ x: im.x, y: t + im.y }, { x: im.x + im.w, y: t + im.y }, { x: im.x + im.w, y: t + im.y + im.h }, { x: im.x, y: t + im.y + im.h }];
-        return inPoly({ x: im.x + im.w / 2, y: t + im.y + im.h / 2 }, poly) || cs.filter((c) => inPoly(c, poly)).length >= 3;
-      }).map((im) => im.id);
-      if (!hitS.length && !hitT.length && hitI.length) { // nur Bild(er) umfahren: das oberste Bild mit eigenen Eckgriffen auswählen
-        sel.current = new Set(); setSelImg(hitI[hitI.length - 1]);
-        if (hitI.length > 1) flash("Mehrere Bilder umfahren · das oberste ist ausgewählt");
-      } else sel.current = new Set([...hitS, ...hitT, ...hitI]);
+      selectInPoly(poly);
       if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur(); // Tastatur gehört jetzt dem Lasso
     }
     if (xf.current) { // Transformation dauerhaft in die Punkte schreiben und über moved() im passenden Block verankern
@@ -3190,14 +3308,83 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     flash("Bild entfernt · Rückgängig mit Strg+Z");
   };
   /** Bild mit dem Lasso verschieben („move“) oder an der Ecke proportional skalieren („resize“). */
-  const startImageDrag = (e: React.PointerEvent, im: ImageItem, mode: "move" | "resize", corner: 0 | 1 | 2 | 3 = 2) => { // corner: 0 oben links, 1 oben rechts, 2 unten rechts, 3 unten links
+  /** Ganze (unbeschnittene) Bildfläche eines Bildes in Seiteneinheiten (y relativ zum Block) */
+  const fullBox = (im: ImageItem) => {
+    const c = im.crop ?? FULL_CROP, w = im.w / c.w, h = im.h / c.h;
+    return { x: im.x - c.x * w, y: im.y - c.y * h, w, h };
+  };
+  const startCrop = () => {
+    const im = imagesRef.current.find((x) => x.id === selImg);
+    if (!im) return;
+    if (im.anchor) { flash("Verankert – zum Zuschneiden erst „Anker lösen“"); return; }
+    setCropEdit({ id: im.id, c: im.crop ?? FULL_CROP, aspect: null });
+  };
+  const setCropAspect = (aspect: number | null) => setCropEdit((ce) => {
+    if (!ce) return ce;
+    const im = imagesRef.current.find((x) => x.id === ce.id);
+    if (!im || !aspect) return { ...ce, aspect };
+    const fb = fullBox(im), c = { ...ce.c };
+    // Mitte behalten, größtmöglicher Ausschnitt mit diesem Seitenverhältnis innerhalb des aktuellen
+    let w = c.w * fb.w, h = c.h * fb.h;
+    if (w / h > aspect) w = h * aspect; else h = w / aspect;
+    const cx = c.x + c.w / 2, cy = c.y + c.h / 2, nw = w / fb.w, nh = h / fb.h;
+    return { ...ce, aspect, c: { x: clamp(cx - nw / 2, 0, 1 - nw), y: clamp(cy - nh / 2, 0, 1 - nh), w: nw, h: nh } };
+  });
+  const finishCrop = () => {
+    const ce = cropEdit, im = ce && imagesRef.current.find((x) => x.id === ce.id);
+    setCropEdit(null);
+    if (!ce || !im) return;
+    const fb = fullBox(im), c = ce.c, full = c.x <= 0.001 && c.y <= 0.001 && c.w >= 0.999 && c.h >= 0.999, s0 = snap();
+    imagesRef.current = imagesRef.current.map((x) => (x.id === im.id ? anchoredImage({ ...x, x: fb.x + c.x * fb.w, y: fb.y + c.y * fb.h, w: c.w * fb.w, h: c.h * fb.h, crop: full ? undefined : c }) : x));
+    pushHist(s0); bump(); schedule();
+    flash(full ? "Ganzes Bild" : "Zugeschnitten · der Rest bleibt erhalten („Zuschneiden“ › Zurücksetzen)");
+  };
+  /** Zuschnitt-Griff ziehen: k 0–3 Ecken, 4 = Ausschnitt verschieben */
+  const startCropDrag = (e: React.PointerEvent, k: 0 | 1 | 2 | 3 | 4) => {
+    const ce = cropEdit, im = ce && imagesRef.current.find((x) => x.id === ce.id);
+    if (!ce || !im) return;
+    e.stopPropagation(); e.preventDefault();
+    try { (e.currentTarget as Element).setPointerCapture(e.pointerId); } catch { /* ältere WebViews */ }
+    const fb = fullBox(im), z = zoomRef.current, x0 = e.clientX, y0 = e.clientY, c0 = ce.c, MIN = 0.04;
+    const move = (ev: PointerEvent) => {
+      const fx = (ev.clientX - x0) / z / fb.w, fy = (ev.clientY - y0) / z / fb.h;
+      let { x, y, w, h } = c0;
+      if (k === 4) { x = clamp(c0.x + fx, 0, 1 - c0.w); y = clamp(c0.y + fy, 0, 1 - c0.h); }
+      else {
+        const left = k === 0 || k === 3, topSide = k === 0 || k === 1;
+        let x1 = c0.x + c0.w, y1 = c0.y + c0.h;
+        if (left) x = clamp(c0.x + fx, 0, x1 - MIN); else x1 = clamp(x1 + fx, x + MIN, 1);
+        if (topSide) y = clamp(c0.y + fy, 0, y1 - MIN); else y1 = clamp(y1 + fy, y + MIN, 1);
+        w = x1 - x; h = y1 - y;
+        if (ce.aspect) { // festes Seitenverhältnis: Höhe folgt der Breite (an der gegriffenen Ecke)
+          let hp = (w * fb.w) / ce.aspect / fb.h;
+          if (hp > (topSide ? c0.y + c0.h : 1 - c0.y)) { hp = topSide ? c0.y + c0.h : 1 - c0.y; w = (hp * fb.h * ce.aspect) / fb.w; if (left) x = c0.x + c0.w - w; }
+          if (topSide) y = c0.y + c0.h - hp; h = hp;
+        }
+      }
+      setCropEdit((cur) => (cur ? { ...cur, c: { x, y, w, h } } : cur));
+    };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+  };
+  const toggleImgFree = () => {
+    const im = imagesRef.current.find((x) => x.id === selImg);
+    if (!im) return;
+    const s0 = snap();
+    imagesRef.current = imagesRef.current.map((x) => (x.id === im.id ? { ...x, free: x.free ? undefined : true } : x));
+    pushHist(s0); bump();
+    flash(im.free ? "Seitenverhältnis fest · Ecken skalieren proportional" : "Seitenverhältnis frei · Kantengriffe ziehen in eine Richtung");
+  };
+  const startImageDrag = (e: React.PointerEvent, im: ImageItem, mode: "move" | "resize", corner: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 = 2) => { // corner: 0 oben links, 1 oben rechts, 2 unten rechts, 3 unten links · 4–7 Kanten oben/rechts/unten/links (nur bei freiem Seitenverhältnis)
     if (!canEdit || tool !== "lasso") return;
     e.stopPropagation(); e.preventDefault();
     setSelImg(im.id);
+    if (im.anchor) { flash("Verankert – bleibt an seinem Platz · „Anker lösen“ zum Verschieben oder Skalieren"); return; }
     const s0 = snap(), z = zoomRef.current, x0 = e.clientX, y0 = e.clientY, top0 = topsRef.current[im.blockId] ?? 0;
     let changed = false;
     const target = e.currentTarget as Element;
     try { target.setPointerCapture(e.pointerId); } catch { /* ältere WebViews */ }
+    const fitW = PAGE_W - 48, snapR = 10 / z;
     const move = (ev: PointerEvent) => {
       const dx = (ev.clientX - x0) / z, dy = (ev.clientY - y0) / z;
       if (!changed && Math.hypot(dx, dy) * z < 3) return;
@@ -3205,8 +3392,18 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       imagesRef.current = imagesRef.current.map((x) => {
         if (x.id !== im.id) return x;
         if (mode === "move") return { ...x, x: clamp(im.x + dx, 24 - im.w, PAGE_W - 24), y: Math.max(-top0, im.y + dy) };
+        if (corner >= 4) { // Kante: nur eine Richtung (Seitenverhältnis frei)
+          if (corner === 5 || corner === 7) { let w = clamp(im.w + (corner === 5 ? dx : -dx), 16, PAGE_W * 2); if (Math.abs(w - fitW) < snapR) w = fitW; return { ...x, w, x: corner === 7 ? im.x + im.w - w : im.x }; }
+          const h = clamp(im.h + (corner === 6 ? dy : -dy), 16, PAGE_W * 3); return { ...x, h, y: corner === 4 ? im.y + im.h - h : im.y };
+        }
         const sx = corner === 1 || corner === 2 ? 1 : -1, sy = corner >= 2 ? 1 : -1;
-        const w = clamp(im.w + Math.max(sx * dx, (sy * dy * im.w) / im.h), 32, PAGE_W * 2), h = (w * im.h) / im.w;
+        let w: number, h: number;
+        if (im.free) { w = clamp(im.w + sx * dx, 16, PAGE_W * 2); h = clamp(im.h + sy * dy, 16, PAGE_W * 3); if (Math.abs(w - fitW) < snapR) w = fitW; }
+        else {
+          w = clamp(im.w + Math.max(sx * dx, (sy * dy * im.w) / im.h), 32, PAGE_W * 2);
+          if (Math.abs(w - fitW) < snapR) w = fitW; // rastet auf Seitenbreite ein
+          h = (w * im.h) / im.w;
+        }
         return { ...x, w, h, x: sx < 0 ? im.x + im.w - w : im.x, y: sy < 0 ? im.y + im.h - h : im.y };
       });
       bump();
@@ -3264,10 +3461,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       renderThumb: async (i, cv, width) => { const S = width / PAGE_W; cv.width = Math.round(PAGE_W * S); cv.height = Math.round((renderer.pages[i]?.h ?? EXPORT_TH) * S); await renderer.tile(cv, i, S, true); },
       confirmLabel: (n) => n === 1 ? "Bild erstellen" : `${n} Bilder erstellen`,
       onCancel: close,
-      onConfirm: (r) => { close(); void runImageExport(r.pages, r.image ?? { fmt: "png", scale: 2, inkOnly: false }); },
+      onConfirm: (r) => { close(); void runImageExport(r.pages, r.image ?? { fmt: "png", scale: 6, inkOnly: false }); },
     });
   };
-  const canvasBlob = (cv: HTMLCanvasElement, fmt: "png" | "jpg") => new Promise<Blob>((res, rej) => cv.toBlob((b) => (b ? res(b) : rej(new Error("Bild konnte nicht erzeugt werden"))), fmt === "jpg" ? "image/jpeg" : "image/png", 0.92));
+  const canvasBlob = (cv: HTMLCanvasElement, fmt: "png" | "jpg") => new Promise<Blob>((res, rej) => cv.toBlob((b) => (b ? res(b) : rej(new Error("Bild konnte nicht erzeugt werden"))), fmt === "jpg" ? "image/jpeg" : "image/png", 0.95));
   const runImageExport = async (sel: number[], o: ImageExportOptions) => {
     setSaved("Erzeuge Bilder …");
     const renderer = makeExportRenderer(), base = (title?.split(" › ").pop() || "Notiz").replace(/[\\/:*?"<>|]/g, "-"), ext = o.fmt === "jpg" ? "jpg" : "png";
@@ -3276,7 +3473,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       for (let k = 0; k < sel.length; k++) {
         const pg = renderer.pages[sel[k]];
         if (!pg) continue;
-        const S = Math.min(o.scale, 8192 / Math.max(PAGE_W, pg.h)); // unter der Canvas-Grenze von iPadOS bleiben
+        const S = maxCanvasScale(PAGE_W, pg.h, o.scale); // so scharf wie möglich, aber unter der Canvas-Grenze von iPadOS
         const cv = document.createElement("canvas"); cv.width = Math.round(PAGE_W * S); cv.height = Math.round(pg.h * S);
         await renderer.tile(cv, sel[k], S, false, o.inkOnly);
         files.push({ blob: await canvasBlob(cv, o.fmt), name: `${base} Seite ${String(sel[k] + 1).padStart(String(renderer.pages.length).length, "0")}.${ext}` });
@@ -3295,7 +3492,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const imgSel = imagesRef.current.filter((im) => sel.current.has(im.id) || im.id === selImg);
     const bb = sel.current.size ? selBox() : (() => { const im = imgSel[0]; if (!im) return null; const t = topsRef.current[im.blockId] ?? 0; return { x0: im.x - 8, y0: t + im.y - 8, x1: im.x + im.w + 8, y1: t + im.y + im.h + 8 }; })();
     if (!bb) return;
-    const w = bb.x1 - bb.x0, h = bb.y1 - bb.y0, S = Math.min(3, 8192 / Math.max(w, h));
+    const w = bb.x1 - bb.x0, h = bb.y1 - bb.y0, S = maxCanvasScale(w, h, 6); // scharf genug zum Heranzoomen
     const cv = document.createElement("canvas"); cv.width = Math.max(1, Math.round(w * S)); cv.height = Math.max(1, Math.round(h * S));
     const ctx = cv.getContext("2d");
     if (!ctx) return;
@@ -3306,8 +3503,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         const t = (topsRef.current[im.blockId] ?? 0) + im.y, url = imgUrls[im.assetId];
         if (!url) continue;
         const el = new Image(); el.src = url; await el.decode().catch(() => undefined);
-        if (im.tint) { const tc = document.createElement("canvas"); tc.width = el.naturalWidth || 1; tc.height = el.naturalHeight || 1; const tx = tc.getContext("2d")!; tx.drawImage(el, 0, 0); tx.globalCompositeOperation = "source-in"; tx.fillStyle = im.tint; tx.fillRect(0, 0, tc.width, tc.height); ctx.drawImage(tc, im.x, t, im.w, im.h); tc.width = tc.height = 0; }
-        else ctx.drawImage(el, im.x, t, im.w, im.h);
+        if (im.tint) { const tc = document.createElement("canvas"); tc.width = el.naturalWidth || 1; tc.height = el.naturalHeight || 1; const tx = tc.getContext("2d")!; tx.drawImage(el, 0, 0); tx.globalCompositeOperation = "source-in"; tx.fillStyle = im.tint; tx.fillRect(0, 0, tc.width, tc.height); drawImg(ctx, tc, tc.width, tc.height, im, t); tc.width = tc.height = 0; }
+        else drawImg(ctx, el, el.naturalWidth || 1, el.naturalHeight || 1, im, t);
       }
       for (const st of strokes.current) if (sel.current.has(st.id)) { if (st.tool === "highlighter") { ctx.save(); ctx.globalAlpha = HL_OPACITY_LIGHT; paint(ctx, st, 0, 0, st.color, true, true, 1); ctx.restore(); } else if (st.tape) paint(ctx, st, 0, 0, st.color); else paintInk(ctx, st, 0, 0, "pdf"); }
       for (const t of textFields.current) if (sel.current.has(t.id)) {
@@ -3327,7 +3524,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     try { await exportPdfInner(sel, total); }
     catch (err) { setSaved(isQuotaError(err) ? "Export fehlgeschlagen: Speicher voll" : "Export fehlgeschlagen – bitte erneut versuchen"); }
   };
-  const EXPORT_TH = 1123;
+  const EXPORT_TH = endless ? A4_H : pageH; // Druckseite der Notiz (Format aus „Neue Notiz“; ältere Notizen: A4 hoch)
   /** Zeichnet das Bild einer ganzen PDF-Seite so, dass nur der Ausschnitt des Blocks (geteilte Seite) bei y = t zu sehen ist. */
   const drawPdfPart = (ctx: CanvasRenderingContext2D, img: CanvasImageSource, b: Block, t: number) => {
     const c = cropOf(b);
@@ -3398,6 +3595,15 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         }
         return;
       }
+      if (tpl === "mm") { // wie auf dem Bildschirm: fein je mm, kräftiger alle 5 und 10 mm
+        for (const [step, ink] of [[MM_PX, MM_FINE], [MM_PX * 5, MM_MID], [MM_PX * 10, MM_MAJOR]] as const) {
+          ctx.strokeStyle = ink; ctx.lineWidth = step === MM_PX ? 0.5 : 1; ctx.beginPath();
+          for (let y = top; y <= top + h; y += step) { ctx.moveTo(0, y + 0.25); ctx.lineTo(PAGE_W, y + 0.25); }
+          for (let x = 0; x <= PAGE_W; x += step) { ctx.moveTo(x + 0.25, top); ctx.lineTo(x + 0.25, top + h); }
+          ctx.stroke();
+        }
+        return;
+      }
       if (tpl === "grid") { // wie auf dem Bildschirm: 19-px-Karos, #D0D1D2, 1 px, auch am rechten Rand
         ctx.strokeStyle = GRID_INK(false); ctx.lineWidth = 1; ctx.beginPath();
         for (let y = top; y <= top + h; y += GRID_PX) { ctx.moveTo(0, y + 0.5); ctx.lineTo(PAGE_W, y + 0.5); }
@@ -3434,8 +3640,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         if (bm && im.tint) { // eingefärbt: Form des Bildes behalten, Farbe ersetzen
           const tc = document.createElement("canvas"); tc.width = bm.width; tc.height = bm.height;
           const tx = tc.getContext("2d")!; tx.drawImage(bm, 0, 0); tx.globalCompositeOperation = "source-in"; tx.fillStyle = im.tint; tx.fillRect(0, 0, tc.width, tc.height);
-          ctx.drawImage(tc, im.x, t, im.w, im.h); tc.width = tc.height = 0;
-        } else if (bm) ctx.drawImage(bm, im.x, t, im.w, im.h);
+          drawImg(ctx, tc, tc.width, tc.height, im, t); tc.width = tc.height = 0;
+        } else if (bm) drawImg(ctx, bm, bm.width, bm.height, im, t);
       }
       const onTile = (s: Stroke) => { const st = topsRef.current[s.blockId] ?? 0, bb = bbox(s); return !(st + bb.y1 < y0 - 40 || st + bb.y0 > y0 + TH + 40); };
       // Textmarker wie auf dem Bildschirm: deckend in eine eigene Ebene, dann mit „multiply“ und fester Deckkraft
@@ -3487,7 +3693,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       for (let k = 0; k < sel.length; k++) {
         const pg = renderer.pages[sel[k]];
         if (!pg) continue;
-        let outW = PAGE_W, outH = pg.h;
+        const k0 = exportScale(endless ? undefined : fmtRef.current); // Papierseiten in echter Größe des gewählten Formats (A3 größer, A5 kleiner)
+        let outW = PAGE_W * k0, outH = pg.h * k0;
         const doc = pg.pdf && pg.block.docId ? docs.current.get(pg.block.docId) : undefined;
         // Originalformat der PDF-Seite; eine geteilte Seite bekommt nur die Höhe ihres Ausschnitts (gleicher Maßstab)
         if (doc) { try { const v = (await doc.getPage(pg.block.pageNum!)).getViewport({ scale: 1 }); outW = v.width / 0.75; outH = (v.height / 0.75) * (pg.block.height / cropOf(pg.block).full); } catch { /* sonst Seitenbreite */ } }
@@ -3545,7 +3752,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         if (functionMenuOpen || viewMenuOpen) { setFunctionMenuOpen(false); setViewMenuOpen(false); return; }
         if (!(e.target as HTMLElement)?.closest?.("textarea, input, select")) { setFocus(false); return; }
       }
-      if (selImg && (e.key === "Delete" || e.key === "Backspace") && !(e.target as HTMLElement)?.closest?.("textarea, input, select")) { e.preventDefault(); deleteImage(selImg); return; }
+      if (selImg && (e.key === "Delete" || e.key === "Backspace") && !(e.target as HTMLElement)?.closest?.("textarea, input, select")) { e.preventDefault(); if (imagesRef.current.find((im) => im.id === selImg)?.anchor) flash("Verankert – zum Löschen erst „Anker lösen“"); else deleteImage(selImg); return; }
       if (!(e.ctrlKey || e.metaKey)) return;
       if ((e.target as HTMLElement)?.closest?.("textarea, input, select")) return; // in Textfeldern gilt das native Undo
       const key = e.key.toLowerCase();
@@ -3564,12 +3771,45 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tool]);
   const deleteSel = () => {
-    if (!sel.current.size) { if (selImg) deleteImage(selImg); return; }
+    if (!sel.current.size) {
+      if (selImg && imagesRef.current.find((im) => im.id === selImg)?.anchor) { flash("Verankert – zum Löschen erst „Anker lösen“"); return; }
+      if (selImg) deleteImage(selImg);
+      return;
+    }
+    const kept = [...sel.current].filter(isAnchoredId), gone = new Set([...sel.current].filter((id) => !isAnchoredId(id)));
+    if (!gone.size) { flash("Verankert – zum Löschen erst „Anker lösen“"); return; }
     const b0 = snap();
-    strokes.current = strokes.current.filter((x) => !sel.current.has(x.id));
-    textFields.current = textFields.current.filter((t) => !sel.current.has(t.id));
-    imagesRef.current = imagesRef.current.filter((im) => !sel.current.has(im.id));
+    strokes.current = strokes.current.filter((x) => !gone.has(x.id));
+    textFields.current = textFields.current.filter((t) => !gone.has(t.id));
+    imagesRef.current = imagesRef.current.filter((im) => !gone.has(im.id));
     sel.current = new Set(); pushHist(b0); bump(); schedule();
+    if (kept.length) flash("Gelöscht · Verankertes bleibt erhalten");
+  };
+  /** Lasso-Schleife zum Rechteck glätten: die umschließende Box wird zur neuen Auswahlform (nimmt alles darin mit) */
+  const lassoToRect = () => {
+    const bb = lastLasso.current ?? null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of bb ?? []) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+    if (!bb) { const b = selBox(); if (!b) return; x0 = b.x0; y0 = b.y0; x1 = b.x1; y1 = b.y1; }
+    const rect = [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+    lastLasso.current = rect; selectInPoly(rect);
+    setCircuitAnalysis(analyzeSelection()); bump(); schedule();
+    flash("Auswahl als Rechteck · alles darin ist ausgewählt");
+  };
+  /** Anker setzen/lösen für die Auswahl bzw. das gewählte Bild */
+  const selAnchorState = () => {
+    const ids = sel.current.size ? [...sel.current] : selImg ? [selImg] : [];
+    const items = ids.map((id) => strokes.current.find((x) => x.id === id) ?? imagesRef.current.find((x) => x.id === id)).filter(Boolean) as (Stroke | ImageItem)[];
+    return { ids, any: items.some((x) => x.anchor), all: items.length > 0 && items.every((x) => x.anchor), n: items.length };
+  };
+  const toggleAnchor = () => {
+    const st = selAnchorState();
+    if (!st.n) { flash("Nur Striche, Formeln und Bilder lassen sich verankern"); return; }
+    const on = !st.any, ids = new Set(st.ids), b0 = snap();
+    strokes.current = strokes.current.map((x) => (ids.has(x.id) ? { ...x, anchor: on || undefined } : x));
+    imagesRef.current = imagesRef.current.map((x) => (ids.has(x.id) ? { ...x, anchor: on || undefined } : x));
+    pushHist(b0); bump(); schedule();
+    flash(on ? "⚓ Verankert · bleibt liegen – darauf weiter auswählen, löschen, stapeln; Kopieren nimmt es mit" : "Anker gelöst · lässt sich wieder verschieben");
   };
   /** Geschlossene Form (Kreis, Rechteck, frei gezeichnete Schleife …): nur solche lassen sich füllen. */
   const isClosedStroke = (s: Stroke) => {
@@ -3615,7 +3855,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     x0 = Math.max(0, Math.floor(x0)); x1 = Math.min(PAGE_W, Math.ceil(x1)); y0 = Math.floor(y0); y1 = Math.ceil(y1);
     const w = x1 - x0, h = y1 - y0;
     if (w < 4 || h < 4) return;
-    const S = Math.min(3, 4096 / Math.max(w, h)); // scharf, aber unter der Canvas-Grenze von iPadOS
+    const S = maxCanvasScale(w, h, 6); // scharf genug, um den Ausschnitt später deutlich größer zu ziehen
     const out = document.createElement("canvas"); out.width = Math.round(w * S); out.height = Math.round(h * S);
     const ctx = out.getContext("2d");
     if (!ctx) return;
@@ -3689,12 +3929,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     pushHist(b0); bump(); schedule();
   };
   const copySel = () => { // Auswahl mit absoluten Koordinaten in die globale Zwischenablage
-    if (!sel.current.size) return;
+    if (!sel.current.size && !selImg) return;
+    const only = sel.current.size ? null : selImg; // nur ein Bild gewählt (Eckgriffe) → dieses kopieren
     const top = (id: string) => topsRef.current[id] ?? 0;
     sharedClip.noteId = noteId;
     sharedClip.strokes = strokes.current.filter((x) => sel.current.has(x.id)).map((x) => ({ ...cloneStroke(x), blockId: "", pts: x.pts.map((p) => ({ ...p, y: top(x.blockId) + p.y })) }));
     sharedClip.texts = textFields.current.filter((t) => sel.current.has(t.id)).map((t) => ({ ...cloneText(t), blockId: "", y: top(t.blockId) + t.y }));
-    sharedClip.images = [];
+    // Bilder der Auswahl (auch verankerte PDF-Ausschnitte) kommen mit – eingefügt sind sie wieder frei beweglich
+    sharedClip.images = imagesRef.current.filter((im) => (only ? im.id === only : sel.current.has(im.id))).map((im) => ({ assetId: im.assetId, x: im.x, y: top(im.blockId) + im.y, w: im.w, h: im.h, tint: im.tint, crop: im.crop }));
     persistClip();
     setClipCount(clipSize()); bump();
   };
@@ -3704,26 +3946,35 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     sharedClip.strokes.forEach((x) => x.pts.forEach((p) => { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); }));
     sharedClip.texts.forEach((t) => { x0 = Math.min(x0, t.x); y0 = Math.min(y0, t.y); });
     sharedClip.images.forEach((im) => { x0 = Math.min(x0, im.x); y0 = Math.min(y0, im.y); });
-    // gleiche Notiz: +30 px; andere Notiz: oben links im sichtbaren Bereich
-    const same = sharedClip.noteId === noteId, dx = same ? 30 : 40 - x0, dy = same ? 30 : scRef.current!.scrollTop / zoomRef.current + 40 - y0;
+    // Eingefügt wird dort, wo man gerade ist – nicht über dem Original: an der zuletzt mit dem Lasso angetippten freien
+    // Stelle (≤ 2 min) bzw. in der Mitte des sichtbaren Bereichs. Mehrfaches Einfügen an derselben Stelle versetzt leicht.
+    let x1 = -1e9, y1 = -1e9;
+    sharedClip.strokes.forEach((x) => x.pts.forEach((p) => { x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }));
+    sharedClip.texts.forEach((t) => { x1 = Math.max(x1, t.x + t.width); y1 = Math.max(y1, t.y + t.height); });
+    sharedClip.images.forEach((im) => { x1 = Math.max(x1, im.x + im.w); y1 = Math.max(y1, im.y + im.h); });
+    const sc = scRef.current!, z = zoomRef.current, tap = pasteAt.current && Date.now() - pasteAt.current.t < 120_000 ? pasteAt.current : null;
+    let cx = tap ? tap.x : (sc.scrollLeft - offX() + sc.clientWidth / 2) / z, cy = tap ? tap.y : (sc.scrollTop + sc.clientHeight / 2) / z;
+    const lp = lastPaste.current;
+    if (lp && Math.hypot(lp.x - cx, lp.y - cy) < 4) { lp.n++; cx += 24 * lp.n; cy += 24 * lp.n; } else lastPaste.current = { x: cx, y: cy, n: 0 };
+    pasteAt.current = null;
+    const cw = Math.max(0, x1 - x0), ch = Math.max(0, y1 - y0);
+    const dx = clamp(cx - cw / 2, 0, Math.max(0, PAGE_W - cw)) - x0, dy = Math.max(0, cy - ch / 2) - y0;
     const b0 = snap();
-    const ps = sharedClip.strokes.map((x) => moved(cloneStroke(x), dx, dy));   // blockId "" → Top 0 → absolut → Mittelpunkt wählt den Block
+    const ps = sharedClip.strokes.map((x) => moved({ ...cloneStroke(x), anchor: undefined }, dx, dy));   // blockId "" → Top 0 → absolut → Mittelpunkt wählt den Block
     const pt = sharedClip.texts.map((t) => movedText(cloneText(t), dx, dy));
     strokes.current = [...strokes.current, ...ps];
     textFields.current = [...textFields.current, ...pt];
     const pi: ImageItem[] = sharedClip.images.map((im) => { // Bild/PDF-Ausschnitt: Block = der, in dem seine Oberkante liegt
       const ax = clamp(im.x + dx, 0, Math.max(0, PAGE_W - im.w)), ay = Math.max(0, im.y + dy), b = blockAt(ay);
       growTail(ay + im.h);
-      return { id: uid(), blockId: b.id, assetId: im.assetId, x: ax, y: ay - (topsRef.current[b.id] ?? 0), w: im.w, h: im.h, tint: im.tint };
+      return { id: uid(), blockId: b.id, assetId: im.assetId, x: ax, y: ay - (topsRef.current[b.id] ?? 0), w: im.w, h: im.h, tint: im.tint, ...(im.crop ? { crop: im.crop } : {}) };
     });
-    if (pi.length) { imagesRef.current = [...imagesRef.current, ...pi]; setSelImg(pi[pi.length - 1].id); }
-    sharedClip.noteId = noteId; // weiteres Einfügen versetzt erneut
-    sharedClip.strokes = sharedClip.strokes.map((x) => ({ ...x, pts: x.pts.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })) }));
-    sharedClip.texts = sharedClip.texts.map((t) => ({ ...t, x: t.x + dx, y: t.y + dy }));
-    sharedClip.images = sharedClip.images.map((im) => ({ ...im, x: im.x + dx, y: im.y + dy }));
+    const mixed = pi.length > 0 && ps.length + pt.length > 0; // Formel + Ausschnitt zusammen eingefügt → gemeinsam weiter verschiebbar
+    if (pi.length) { imagesRef.current = [...imagesRef.current, ...pi]; if (!mixed) setSelImg(pi[pi.length - 1].id); }
+    sharedClip.noteId = noteId;
     persistClip(); setClipCount(clipSize());
     setTool("lasso");
-    sel.current = new Set([...ps, ...pt].map((x) => x.id));
+    sel.current = new Set([...ps, ...pt, ...(mixed ? pi : [])].map((x) => x.id));
     const bb = selBox(); if (bb) growTail(bb.y1);
     pushHist(b0); bump(); schedule();
   };
@@ -3833,6 +4084,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     // bündig ab dem Seitenrand; die letzte Ebene zieht die Linie auch am rechten Rand
     : tpl === "grid" ? { backgroundImage: `linear-gradient(90deg, transparent calc(100% - 1px), ${GRID_INK(paperDark)} calc(100% - 1px)), linear-gradient(${GRID_INK(paperDark)} 1px, transparent 1px), linear-gradient(90deg, ${GRID_INK(paperDark)} 1px, transparent 1px)`, backgroundSize: `100% 100%, ${GRID_PX}px ${GRID_PX}px, ${GRID_PX}px ${GRID_PX}px`, backgroundRepeat: "no-repeat, repeat, repeat" }
     : tpl === "dots" ? { backgroundImage: `radial-gradient(circle, ${paperDark ? "#475569" : "#cbd5e1"} 1px, transparent 1.2px)`, backgroundSize: "24px 24px", backgroundPosition: "12px 12px" }
+    // Millimeterpapier: 1 mm = 3,8 px (5 mm = 19 px wie das Karo), kräftiger alle 5 und 10 mm
+    : tpl === "mm" ? { backgroundImage: [MM_MAJOR, MM_MAJOR, MM_MID, MM_MID, MM_FINE, MM_FINE].map((c, i) => `linear-gradient(${i % 2 ? "90deg, " : ""}${c} 1px, transparent 1px)`).join(", "), backgroundSize: `${MM_PX * 10}px ${MM_PX * 10}px, ${MM_PX * 10}px ${MM_PX * 10}px, ${MM_PX * 5}px ${MM_PX * 5}px, ${MM_PX * 5}px ${MM_PX * 5}px, ${MM_PX}px ${MM_PX}px, ${MM_PX}px ${MM_PX}px` }
     : {};
   const btn = (on: boolean) => `px-2.5 py-1.5 rounded-lg text-sm transition select-none ${on ? "bg-slate-900 text-white" : "hover:bg-slate-200 text-slate-700"}`;
   const palette = [...COLORS.filter((c) => !hiddenColors.includes(c)), ...customColors.filter((c) => !COLORS.includes(c))];
@@ -3848,8 +4101,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     { id: "line", label: "Linie/Pfeil" }, { id: "text", label: "Text" }, { id: "sticky", label: "Notizzettel" }, { id: "lab", label: "Labor" }, { id: "func", label: "Funktion f(x)" },
     { id: "laser", label: "Laserpointer" },
   ];
+  const MAIN_TOOLS: TopTool[] = ["pen", "eraser", "lasso", "shape", "line", "text"];
   const topActive = (id: TopTool) => id === "pen" ? tool === "pen" || tool === "highlighter" || tool === "tape" : id === "lab" ? labOpen : id === "func" ? functionDialog : tool === id;
-  const functionActive = false;
   const toolIcon = (kind: Tool) => {
     const paths: Record<Tool, React.ReactNode> = {
       pen: <><path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/><path d="m14.5 7.5 3 3"/></>,
@@ -3872,7 +4125,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     : id === "pen" && tool === "highlighter" ? toolIcon("highlighter") // Stift-Platz zeigt beim Textmarker dessen eigenes Symbol (nicht den Stift)
     : toolIcon(id);
   const pickTop = (id: TopTool) => {
-    setColorMenu(null);
+    setColorMenu(null); setNavOpen(false);
+    if (MAIN_TOOLS.includes(id)) setMoreOpen(false); // Hauptwerkzeug gewählt → „weitere Werkzeuge“ wieder einklappen
     if (id === "lab") { setLabOpen((v) => !v); return; }
     if (id === "func") { openFunctionForSelection(); return; }
     if (topActive(id)) { setCtxOpen((v) => !v); return; } // gewähltes Werkzeug erneut antippen = Kontextleiste ein/aus
@@ -3891,7 +4145,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     </button>
   );
   const lineIcon = (id: LineStyle, ink = "currentColor") => {
-    const dash = id.startsWith("dashed") ? "6 5" : id.startsWith("dotted") ? "0.1 6" : undefined, arrow = id === "arrow" || id.endsWith("Arrow");
+    const dash = id.startsWith("dashdot") ? "9 4 0.1 4" : id === "dash2dot" ? "8 3 0.1 3 0.1 3" : id.startsWith("dashed") ? "6 5" : id.startsWith("dotted") ? "0.1 6" : undefined, arrow = id === "arrow" || id.endsWith("Arrow");
+    if (id === "wavy") return <svg aria-hidden="true" width="40" height="18" viewBox="0 0 44 20"><path d="M3 10c4-6 7-6 9.5 0s5.5 6 9.5 0 5.5-6 9.5 0 5.5 6 9.5 0" fill="none" stroke={ink} strokeWidth="2.2" strokeLinecap="round" /></svg>;
     return <svg aria-hidden="true" width="40" height="18" viewBox="0 0 44 20"><line x1="3" y1="10" x2={arrow ? 38 : 41} y2="10" stroke={ink} strokeWidth="2.6" strokeDasharray={dash} strokeLinecap="round" />{arrow && <path d="M33 4l8 6-8 6" fill="none" stroke={ink} strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />}</svg>;
   };
   // Farbfenster unter einem Farbknopf: Grundfarben, eigene Farben und freie Mischung
@@ -3902,6 +4157,17 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         <button type="button" className="xnts-pop__edit" aria-pressed={paletteEdit} title={paletteEdit ? "Fertig" : "Farben entfernen (auch per Rechtsklick oder Gedrückthalten auf eine Farbe)"} onClick={() => setPaletteEdit((v) => !v)}>
           {paletteEdit ? "Fertig" : <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>}
         </button>
+      </div>
+      {!paletteEdit && <div className="xnts-pop__tabs" role="tablist" aria-label="Farbe wählen mit">
+        {([["raster", "Raster"], ["spektrum", "Spektrum"], ["regler", "Regler"]] as const).map(([id, l]) => <button key={id} type="button" role="tab" aria-selected={colorTab === id} onClick={() => { setColorTab(id); setMixOpen(false); }}>{l}</button>)}
+      </div>}
+      {!paletteEdit && colorTab === "raster" && <ColorGrid current={current} onPick={(hex) => pickHex(hex)} />}
+      {!paletteEdit && colorTab === "spektrum" && <ColorMixer key={current} initial={current} onCancel={() => setColorTab("raster")}
+        onConfirm={(hex) => { const v = hex.toLowerCase(); setCustomColors((old) => old.includes(v) ? old : [...old, v].slice(-12)); setHiddenColors((h) => h.filter((x) => x !== v)); pickHex(v); }} />}
+      {!paletteEdit && colorTab === "regler" && <ColorSliders key={current} initial={current} onConfirm={(hex) => { const v = hex.toLowerCase(); setCustomColors((old) => old.includes(v) ? old : [...old, v].slice(-12)); pickHex(v); }} />}
+      <div className="xnts-pop__subhead"><span>Meine Farben</span>
+        {!paletteEdit && <button type="button" className="xnts-pop__plus" title="Aktuelle Farbe zu „Meine Farben“ hinzufügen" aria-label="Aktuelle Farbe zu Meine Farben hinzufügen"
+          onClick={() => { const v = current.toLowerCase(); setCustomColors((old) => old.includes(v) ? old : [...old, v].slice(-12)); setHiddenColors((h) => h.filter((x) => x !== v)); }}>＋</button>}
       </div>
       <div className="xnts-pop__swatches">{palette.map((c) => {
         let hold: number | undefined;
@@ -3914,9 +4180,6 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           {paletteEdit && palette.length > 1 && <button type="button" className="xnts-pop__del" aria-label={`Farbe ${c} entfernen`} title="Farbe entfernen" onClick={() => removePaletteColor(c)}>×</button>}
         </span>; })}</div>
       {paletteEdit && hiddenColors.length > 0 && <button type="button" className="xnts-pop__restore" onClick={() => setHiddenColors([])}>Grundfarben wiederherstellen</button>}
-      {!paletteEdit && !mixOpen && <button type="button" className="xnts-pop__mix" onClick={() => setMixOpen(true)}>＋ Eigene Farbe mischen</button>}
-      {!paletteEdit && mixOpen && <ColorMixer initial={current} onCancel={() => setMixOpen(false)}
-        onConfirm={(hex) => { const v = hex.toLowerCase(); setMixOpen(false); setCustomColors((old) => old.includes(v) ? old : [...old, v].slice(-12)); setHiddenColors((h) => h.filter((x) => x !== v)); pickHex(v); }} />}
     </div>
   );
   // Vier Farbplätze, unabhängig voneinander: antippen = wählen, gewählten Platz nochmal antippen = Farbe dieses Platzes ändern
@@ -3989,21 +4252,36 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       return <>
         {penTray}
         <CtxSep />
-        <div className="xnts-ctx__group" role="group" aria-label="Strichgröße">
-          {([["dünn", 1.5], ["mittel", 2.5], ["dick", 4]] as const).map(([l, v]) => sizeDot(v, Math.abs(size - v) < 0.01, `Strichgröße ${l}`, () => setPenSize(v)))}
-          <span className="xnts-ctx__slotwrap">
-            <button type="button" className="xnts-ctx__chip" aria-haspopup="dialog" aria-expanded={colorMenu === "fine"} onClick={() => setColorMenu(colorMenu === "fine" ? null : "fine")} title="Feineinstellung: Strichstärke frei und wie stark der Stift schreibt">{fmtPx(size)} px <span aria-hidden="true">⌄</span></button>
-            {colorMenu === "fine" && <div className="xnts-pop xnts-pop--fine" role="dialog" aria-label="Feineinstellung">
-              <div className="xnts-pop__head"><strong>Strichstärke · {fmtPx(size)} px</strong>{strokeWave(marker ? "solid" : lineStyle, color, marker)}</div>
-              <input type="range" min={0} max={100} step={1} value={sizeToPos(size)} onChange={(e) => setPenSize(posToSize(+e.target.value))} aria-label="Strichstärke frei einstellen, von 0,2 bis 20 px" aria-valuetext={`${fmtPx(size)} px`} />
-              <div className="xnts-pop__ends"><span>sehr fein</span><span>sehr dick</span></div>
-              <strong>{strengthTitle}{activePen.kind === "pencil" ? ` · ${HARDNESS[Math.min(8, Math.floor((strength / 100) * 9))]}` : ""}</strong>
-              <input type="range" min={0} max={100} step={1} value={strength} onChange={(e) => changePen({ strength: +e.target.value })} aria-label={`${strengthTitle} von schwach bis stark`} />
-              <div className="xnts-pop__ends"><span>schwach</span><span>stark</span></div>
-              <small>Jeder Stift merkt sich seine Werte. Gilt für neue Striche.</small>
-            </div>}
-          </span>
-        </div>
+        {/* Ein Knopf für Stärke + Schreibmodus (freigegebene Vorlage): Punkt in Strichstärke, Modus-Symbol, Wert – öffnet das Fenster */}
+        <span className="xnts-ctx__slotwrap">
+          <button type="button" className="xnts-ctx__penset" aria-haspopup="dialog" aria-expanded={colorMenu === "fine"} onClick={() => setColorMenu(colorMenu === "fine" ? null : "fine")}
+            title="Strichstärke, Druck und Schreibmodus (Notiz/Zeichnen)" aria-label={`Strichstärke ${fmtPx(size)} px${marker ? "" : `, Modus ${inkMode === "art" ? "Zeichnen" : "Notiz"}`} – ändern`}>
+            <span className="xnts-ctx__penset-dot" style={{ width: Math.min(16, 3 + size * 2), height: Math.min(16, 3 + size * 2), background: color }} aria-hidden="true" />
+            {!marker && <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">{inkMode === "art"
+              ? <><path d="M9.5 14.5 4 20" /><path d="M19 3c-4 2-7 5-9.5 9.5l2 2C16 12 19 9 21 5z" /></>
+              : <><path d="M4 20h4l10-10-4-4L4 16z" /><path d="M13 7l4 4" /></>}</svg>}
+            <span>{fmtPx(size)} px{marker ? "" : inkMode === "art" ? " · Zeichnen" : " · Notiz"}</span><span aria-hidden="true">⌄</span>
+          </button>
+          {colorMenu === "fine" && <div className="xnts-pop xnts-pop--fine" role="dialog" aria-label="Stärke und Modus">
+            <div className="xnts-pop__head"><strong>Strichstärke · {fmtPx(size)} px</strong>{strokeWave(marker ? "solid" : lineStyle, color, marker)}</div>
+            <div className="xnts-pop__sizes" role="group" aria-label="Schnellwahl Strichgröße">
+              {([["dünn", 1.5], ["mittel", 2.5], ["dick", 4]] as const).map(([l, v]) => sizeDot(v, Math.abs(size - v) < 0.01, `Strichgröße ${l}`, () => setPenSize(v)))}
+            </div>
+            <input type="range" min={0} max={100} step={1} value={sizeToPos(size)} onChange={(e) => setPenSize(posToSize(+e.target.value))} aria-label="Strichstärke frei einstellen, von 0,2 bis 20 px" aria-valuetext={`${fmtPx(size)} px`} />
+            <div className="xnts-pop__ends"><span>sehr fein</span><span>sehr dick</span></div>
+            <strong>{strengthTitle}{activePen.kind === "pencil" ? ` · ${HARDNESS[Math.min(8, Math.floor((strength / 100) * 9))]}` : ""}</strong>
+            <input type="range" min={0} max={100} step={1} value={strength} onChange={(e) => changePen({ strength: +e.target.value })} aria-label={`${strengthTitle} von schwach bis stark`} />
+            <div className="xnts-pop__ends"><span>schwach</span><span>stark</span></div>
+            {!marker && <><strong>Schreibmodus</strong>
+            <div className="xnts-ctx__seg xnts-pop__seg" role="group" aria-label="Schreibmodus">
+              <button type="button" aria-pressed={inkMode === "note"} onClick={() => { setInkMode("note"); flash("Notiz: schlecht sichtbare Tinte (z. B. Weiß auf Weiß) bekommt einen Umriss"); }}
+                title="Notiz: Weiß auf Weiß oder Schwarz auf Dunkel bekommt einen feinen Umriss, damit die Schrift lesbar bleibt">Notiz</button>
+              <button type="button" aria-pressed={inkMode === "art"} onClick={() => { setInkMode("art"); flash("Zeichnen: echte Farbe ohne Umriss – Weiß auf Weiß bleibt unsichtbar"); }}
+                title="Zeichnen: echte Farbe, keine Anpassung (Weiß auf Weiß ist gewollt)">Zeichnen</button>
+            </div></>}
+            <small>Jeder Stift merkt sich seine Werte. Gilt für neue Striche.</small>
+          </div>}
+        </span>
         {!marker && <><CtxSep />
         <span className="xnts-ctx__slotwrap">
           <button type="button" className="xnts-ctx__stroke" aria-haspopup="true" aria-expanded={colorMenu === "stroke"}
@@ -4019,13 +4297,6 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </span></>}
         <CtxSep />
         {colorSlotsUi}
-        {!marker && <><CtxSep />
-        <span className="xnts-ctx__group" role="group" aria-label="Schreibmodus">
-          <button type="button" className="xnts-ctx__btn" aria-pressed={inkMode === "note"} onClick={() => { setInkMode("note"); flash("Notiz: schlecht sichtbare Tinte (z. B. Weiß auf Weiß) bekommt einen Umriss"); }}
-            title="Notiz: Weiß auf Weiß oder Schwarz auf Dunkel bekommt einen feinen Umriss, damit die Schrift lesbar bleibt">Notiz</button>
-          <button type="button" className="xnts-ctx__btn" aria-pressed={inkMode === "art"} onClick={() => { setInkMode("art"); flash("Zeichnen: echte Farbe ohne Umriss – Weiß auf Weiß bleibt unsichtbar"); }}
-            title="Zeichnen: echte Farbe, keine Anpassung (Weiß auf Weiß ist gewollt)">Zeichnen</button>
-        </span></>}
         <button type="button" className="xnts-ctx__btn xnts-ctx__info" onClick={() => flash(penHint)} title={penHint} aria-label="Hinweis zu Linien und Formen">ⓘ</button>
       </>;
     }
@@ -4082,7 +4353,21 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     </>;
     if (tool === "line") return <>
       <div className="xnts-ctx__group" role="group" aria-label="Linien- und Pfeilart">
-        {LINE_STYLES.map((l) => <button key={l.id} type="button" className="xnts-ctx__line" aria-pressed={lineToolStyle === l.id} title={l.title} aria-label={l.title} onClick={() => setLineToolStyle(l.id)}>{lineIcon(l.id, lineColor)}</button>)}
+        {LINE_STYLES.filter((l) => ["solid", "dashed", "dashdot", "arrow"].includes(l.id) || l.id === lineToolStyle).map((l) => <button key={l.id} type="button" className="xnts-ctx__line" aria-pressed={lineToolStyle === l.id} title={l.title} aria-label={l.title} onClick={() => setLineToolStyle(l.id)}>{lineIcon(l.id, lineColor)}</button>)}
+        <span className="xnts-ctx__slotwrap">
+          <button type="button" className="xnts-ctx__chip" aria-haspopup="dialog" aria-expanded={colorMenu === "din"} onClick={() => setColorMenu(colorMenu === "din" ? null : "din")} title="Alle Linienarten und DIN-ISO-128-Linien für Technische Zeichnungen">DIN <span aria-hidden="true">⌄</span></button>
+          {colorMenu === "din" && <div className="xnts-pop xnts-pop--din" role="dialog" aria-label="Linienarten">
+            <strong>Linienart</strong>
+            <div className="xnts-pop__lines">{LINE_STYLES.map((l) => <button key={l.id} type="button" aria-pressed={lineToolStyle === l.id} title={l.title} aria-label={l.title} onClick={() => setLineToolStyle(l.id)}>{lineIcon(l.id)}</button>)}</div>
+            <strong>DIN ISO 128 · Technisches Zeichnen</strong>
+            {DIN_LINES.map((d) => <button key={d.id} type="button" className="xnts-pop__row xnts-pop__din" aria-pressed={lineToolStyle === d.style && Math.abs(lineSize - d.size) < 0.01}
+              onClick={() => { setLineToolStyle(d.style); setLineSize(d.size); setColorMenu(null); flash(`${d.name}: ${d.use}`); }}>
+              <svg aria-hidden="true" width="58" height="16" viewBox="0 0 58 16">{d.style === "wavy" ? <path d="M3 8c4-5 7-5 9 0s5 5 9 0 5-5 9 0 5 5 9 0 5-5 9 0 4 5 7 0" fill="none" stroke="currentColor" strokeWidth={d.size} strokeLinecap="round" />
+                : <line x1="3" y1="8" x2="55" y2="8" stroke="currentColor" strokeWidth={d.size} strokeLinecap="round" strokeDasharray={d.style === "dashed" ? "7 4" : d.style === "dashdot" ? "12 3 0.1 3" : d.style === "dash2dot" ? "10 3 0.1 3 0.1 3" : undefined} />}</svg>
+              <b>{d.name}</b><small>{d.use}</small></button>)}
+            <small>Gilt auch für Formen (Stift › Strichart) und bleibt beim PDF-Export erhalten.</small>
+          </div>}
+        </span>
       </div>
       <CtxSep />
       <div className="xnts-ctx__group" role="group" aria-label="Linienbreite">
@@ -4132,54 +4417,66 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const focusIcon = <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>;
   const penHint = smartShapesEnabled ? "Lange gerade Linien werden beim Absetzen begradigt (Buchstaben wie l, t bleiben) · Strich-Ende 0,5 s halten = Form, √ oder Σ glätten" : "Automatisches Glätten und Verbinden deaktiviert";
   const lassoHint = "Linie antippen · Endpunkt ziehen = Winkel ändern · ↻ dreht die Auswahl · Bild antippen oder umfahren → an den Ecken größer/kleiner ziehen";
+  const inlineCtx = barLayout === "kompakt" && wideBar && canEdit && !focus && ctxOpen && !viewMenuOpen && !functionMenuOpen && !moreOpen && !navOpen && !!ctxContent(); // ☰/⋯ aufgeklappt → Optionen kurz in der zweiten Zeile, damit die Leiste nicht überläuft
 
   return (
     <div className="notiz-workspace relative h-full flex-1 min-w-0 flex flex-col bg-slate-100 text-slate-800 select-none overscroll-none" data-theme={darkMode ? "dark" : "light"} data-paper={paperDark ? "dark" : "white"}>
       {/* Einheitliche dunkle Ockerleiste; die Kunstcollage sitzt dauerhaft in der Bibliothek. */}
       <div className={(compact ? "xnts-topbar xnts-topbar--plain" : "xnts-topbar") + (focus ? " xnts-hidden" : "")}>
       {!compact && <div className="xnts-art-banner__lockup xnts-topbar__lockup" aria-hidden="true"><strong>XNTS</strong><span>NOTES · STUDY · ART</span></div>}
-      <header className="notiz-toolbar flex items-center gap-1.5 px-3 py-1.5 bg-white border-b border-slate-200 flex-wrap" data-collapsed={toolbarCollapsed} data-menu-open={functionMenuOpen || viewMenuOpen}>
-        <div className="notiz-toolbar__row notiz-toolbar__primary">
-          <div className="notiz-toolbar__side notiz-toolbar__side--left">
-          {onLibrary && homeMode && <button type="button" className="xnts-tools__btn xnts-tools__lib" onClick={() => onLibrary(true)} title="Zum Startbildschirm" aria-label="Zum Startbildschirm">
-            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" /></svg>
-          </button>}
-          {onLibrary && !homeMode && <button type="button" className="xnts-tools__btn xnts-tools__lib" aria-pressed={libraryOpen} onClick={() => onLibrary(!libraryOpen)} title={libraryOpen ? "Bibliothek ausblenden" : "Bibliothek anzeigen"} aria-label={libraryOpen ? "Bibliothek ausblenden" : "Bibliothek anzeigen"}>
-            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16.5 4.5l3.5-.9 3 15.6-3.5.9z" /></svg>
-          </button>}
-          <div ref={viewMenuTriggerRef} className="notiz-toolbar__menu-trigger">
-            <button type="button" className="xnts-tools__btn xnts-tools__solo" aria-pressed={sidebar} onClick={() => { setSidebar((v) => !v); setViewMenuOpen(false); setFunctionMenuOpen(false); }} title={sidebar ? "Seitenansicht ausblenden" : "Seitenansicht anzeigen"} aria-label="Seitenansicht ein- oder ausblenden">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg>
+      {/* Glas-Leiste (freigegebene Vorlage Dez. 2026): EINE feste Zeile – ☰ · Werkzeuge · ⋯ · (Kompakt: Optionen) · Rückgängig/Wiederholen · Zoom · Titel · Mikro.
+          Feste Höhe ohne Umbruch: Ruhezustand, Werkzeugwechsel usw. ändern nur die Breite, nie die Höhe → das Papier springt beim Schreiben nicht. */}
+      <header ref={barRef} className="notiz-toolbar xnts-bar" data-layout={barLayout} data-idle="false"
+        onPointerEnter={(e) => { if (e.pointerType === "mouse") wakeBar(); }} onPointerDownCapture={wakeBar} onFocusCapture={wakeBar}>
+        <div className="xnts-bar__group xnts-bar__nav">
+          <button type="button" className="xnts-tools__btn xnts-bar__menu" aria-expanded={navOpen} aria-label="Menü: Start, Seitenansicht, Fokus, Einstellungen" title="Menü" onClick={() => { setNavOpen((v) => !v); setMoreOpen(false); }}>
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          </button>
+          {navOpen && <div className="xnts-bar__inline" role="group" aria-label="Menü">
+            {onLibrary && homeMode && <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => onLibrary(true)} title="Zum Startbildschirm" aria-label="Zum Startbildschirm"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" /></svg><span>Start</span></button>}
+            {onLibrary && !homeMode && <button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-pressed={libraryOpen} onClick={() => onLibrary(!libraryOpen)} title={libraryOpen ? "Bibliothek ausblenden" : "Bibliothek anzeigen"} aria-label={libraryOpen ? "Bibliothek ausblenden" : "Bibliothek anzeigen"}><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16.5 4.5l3.5-.9 3 15.6-3.5.9z" /></svg><span>Bibliothek</span></button>}
+            <button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-pressed={sidebar} onClick={() => { setSidebar((v) => !v); setFunctionMenuOpen(false); }} title={sidebar ? "Seitenansicht ausblenden" : "Seitenansicht anzeigen"} aria-label="Seitenansicht ein- oder ausblenden">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg><span>Seiten</span>
             </button>
-          </div>
-          <div className="xnts-zoom" role="group" aria-label="Zoom">
-            <button type="button" onClick={() => setZoom(zoomRef.current / 1.25)} aria-label="Verkleinern" title="Verkleinern"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3.5 8h9" /></svg></button>
-            <button type="button" className="xnts-zoom__value" onClick={() => setZoom((scRef.current!.clientWidth - 32) / PAGE_W)} aria-label={`Zoomstufe ${Math.round(zoom * 100)} Prozent – antippen für Seitenbreite`} title="Antippen: Seite auf Fensterbreite">{Math.round(zoom * 100)} %</button>
-            <button type="button" onClick={() => setZoom(zoomRef.current * 1.25)} aria-label="Vergrößern" title="Vergrößern"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3.5 8h9M8 3.5v9" /></svg></button>
-          </div>
-          <button type="button" className="xnts-tools__btn xnts-tools__solo" onClick={() => { setViewMenuOpen(false); setFunctionMenuOpen(false); setFocus(true); }} title="Fokusmodus – alle Leisten ausblenden (Esc beendet)" aria-label="Fokusmodus">{focusIcon}</button>
-          {readOnly && <span className="xnts-chip" title="Du kannst diese Notiz ansehen, scrollen und zoomen. Zum Mitschreiben „Meine privat“ wählen oder einen Admin um das Schreibrecht bitten.">👁 Nur ansehen</span>}
-          </div>
-          {/* Mittige Werkzeuggruppe: Werkzeuge · Verlauf · Mehr · Fokus – alles als Symbole */}
-          <div className="notiz-toolbar__center">
-          {canEdit && <div className="xnts-tools" role="toolbar" aria-label="Werkzeuge">
-            {TOP_TOOLS.map((t) => { const label = t.id === "pen" && tool === "highlighter" ? "Textmarker" : t.label; return <button key={t.id} type="button" title={label + (topActive(t.id) && t.id !== "lab" && t.id !== "func" ? " – nochmal antippen blendet die Optionen ein/aus" : "")} aria-label={label} aria-pressed={topActive(t.id)} className="xnts-tools__btn" onClick={() => pickTop(t.id)}>{topIcon(t.id)}</button>; })}
+            <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => { setViewMenuOpen(false); setFunctionMenuOpen(false); setNavOpen(false); setFocus(true); }} title="Fokusmodus – alle Leisten ausblenden (Esc beendet)" aria-label="Fokusmodus">{focusIcon}<span>Fokus</span></button>
+            <span ref={viewMenuTriggerRef} className="notiz-toolbar__menu-trigger"><button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-expanded={viewMenuOpen} aria-controls={`${toolbarId}-view`} onClick={() => { setViewMenuOpen((v) => !v); setFunctionMenuOpen(false); }} title="Ansicht: Zoomstufen und Bereiche">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="6" /><path d="m20 20-4.2-4.2" /></svg><span>Ansicht</span></button></span>
+            <button type="button" className="xnts-tools__btn xnts-bar__labeled notiz-toolbar__settings" aria-pressed={settingsOpen} onClick={() => setSettingsOpen(!settingsOpen)} aria-expanded={settingsOpen} aria-controls="notizraum-settings" title="Einstellungen" aria-label="Einstellungen"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg><span>Einstellungen</span></button>
           </div>}
-          <div className="xnts-tools xnts-tools--extra" role="group" aria-label="Mehr und Fokus">
-            <div ref={functionMenuTriggerRef} className="notiz-toolbar__menu-trigger">
-              <button type="button" className="xnts-tools__btn" onClick={() => { setFunctionMenuOpen((v) => !v); setViewMenuOpen(false); }} aria-haspopup="true" aria-expanded={functionMenuOpen} aria-controls={`${toolbarId}-function`} aria-pressed={functionMenuOpen || functionActive}
-                title="Mehr: Papiervorlage, PDF importieren/exportieren …" aria-label="Mehr">
-                <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>
-              </button>
-            </div>
-          </div>
-          </div>
-          <div className="notiz-toolbar__side notiz-toolbar__side--right">
-          {pdfDeleteMode && <button className={btn(true) + " notiz-toolbar__pdf-delete"} aria-pressed onClick={togglePdfDeleteMode} title="Löschmodus beenden – PDF-Seiten sind dann wieder geschützt">🗑 Löschmodus beenden</button>}
-          <span className="notiz-toolbar__status">
-            {title && <span className="notiz-toolbar__title text-sm font-medium truncate">{title}</span>}
-            <span className="notiz-toolbar__saved text-xs text-slate-500">{saved}</span>
+          {readOnly && <span className="xnts-chip" title="Du kannst diese Notiz ansehen, scrollen und zoomen. Zum Mitschreiben „Meine privat“ wählen oder einen Admin um das Schreibrecht bitten.">👁 Nur ansehen</span>}
+        </div>
+        {canEdit && <div className="xnts-tools xnts-bar__tools" role="toolbar" aria-label="Werkzeuge">
+          {TOP_TOOLS.filter((t) => MAIN_TOOLS.includes(t.id) || (moreOpen && !MAIN_TOOLS.includes(t.id)) || topActive(t.id)).map((t) => { const label = t.id === "pen" && tool === "highlighter" ? "Textmarker" : t.label; return <button key={t.id} type="button" title={label + (topActive(t.id) && t.id !== "lab" && t.id !== "func" ? " – nochmal antippen blendet die Optionen ein/aus" : "")} aria-label={label} aria-pressed={topActive(t.id)} data-active={topActive(t.id) || undefined} className={"xnts-tools__btn" + (MAIN_TOOLS.includes(t.id) ? "" : " is-extra")} onClick={() => pickTop(t.id)}>{topIcon(t.id)}</button>; })}
+          <span ref={functionMenuTriggerRef} className="notiz-toolbar__menu-trigger">
+            <button type="button" className="xnts-tools__btn" onClick={() => { if (!moreOpen) { setMoreOpen(true); setNavOpen(false); } else { setFunctionMenuOpen((v) => !v); setViewMenuOpen(false); } }} aria-haspopup="true" aria-expanded={moreOpen} aria-controls={`${toolbarId}-function`} aria-pressed={functionMenuOpen}
+              title={moreOpen ? "Mehr: Papier, Importieren, PDF/Bild exportieren, Drucken" : "Mehr Werkzeuge: Notizzettel, Labor, Funktion, Laser"} aria-label="Mehr">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>
+            </button>
           </span>
+          {moreOpen && <button type="button" className="xnts-tools__btn xnts-bar__close" onClick={() => { setMoreOpen(false); setFunctionMenuOpen(false); }} aria-label="Weitere Werkzeuge einklappen" title="Einklappen">‹</button>}
+        </div>}
+        {inlineCtx && <div className="xnts-ctx__inner xnts-bar__ctx" role="toolbar" aria-label="Optionen des Werkzeugs" onPointerDown={(e) => e.stopPropagation()}>{ctxContent()}</div>}
+        <span className="xnts-bar__spacer" />
+        {pdfDeleteMode && <button className={btn(true) + " notiz-toolbar__pdf-delete"} aria-pressed onClick={togglePdfDeleteMode} title="Löschmodus beenden – PDF-Seiten sind dann wieder geschützt">🗑 Beenden</button>}
+        {canEdit && <div className="xnts-bar__group xnts-bar__hist" role="group" aria-label="Rückgängig und Wiederholen">
+          <button type="button" className="xnts-tools__btn" onClick={undo} disabled={!canUndo} title="Rückgängig (Strg+Z)" aria-label="Rückgängig">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
+          </button>
+          <button type="button" className="xnts-tools__btn" onClick={redo} disabled={!canRedo} title="Wiederholen (Strg+Y)" aria-label="Wiederholen">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
+          </button>
+        </div>}
+        <div className="xnts-zoom xnts-bar__zoom" role="group" aria-label="Zoom" data-open={zoomOpen || undefined}>
+          {zoomOpen && <button type="button" onClick={() => setZoom(zoomRef.current / 1.25)} aria-label="Verkleinern" title="Verkleinern"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3.5 8h9" /></svg></button>}
+          <button type="button" className="xnts-zoom__value" aria-expanded={zoomOpen} onClick={() => setZoomOpen((v) => !v)} aria-label={`Zoomstufe ${Math.round(zoom * 100)} Prozent – antippen für Zoom-Knöpfe`} title="Zoom: antippen für − / + / Seitenbreite">{Math.round(zoom * 100)} %</button>
+          {zoomOpen && <button type="button" onClick={() => setZoom(zoomRef.current * 1.25)} aria-label="Vergrößern" title="Vergrößern"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3.5 8h9M8 3.5v9" /></svg></button>}
+          {zoomOpen && <button type="button" className="xnts-zoom__fit" onClick={() => setZoom((scRef.current!.clientWidth - 32) / PAGE_W)} title="Seite auf Fensterbreite einpassen">Seitenbreite</button>}
+        </div>
+        <span className="notiz-toolbar__status xnts-bar__status" title={saved}>
+          {title && <span className="notiz-toolbar__title">{title.split(" › ").pop()}</span>}
+          <i className={"xnts-bar__dot" + (/Gespeichert|Exportiert|Druck/.test(saved) ? " is-ok" : /fehl|voll|NICHT|nicht/.test(saved) ? " is-bad" : " is-busy")} aria-hidden="true" />
+          <span className="notiz-toolbar__saved xnts-bar__saved">{saved}</span>
+        </span>
           {canEdit && <span className="xnts-ctx__slotwrap xnts-rec">
             <button type="button" className={"xnts-tools__btn xnts-tools__solo" + (rec ? " is-recording" : "")} aria-pressed={!!rec} onClick={() => void toggleRecording()} title={rec ? "Aufnahme beenden" : "Audio zur Notiz aufnehmen"} aria-label={rec ? "Aufnahme beenden" : "Audio aufnehmen"}>
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
@@ -4196,12 +4493,68 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               {audioUrl && <audio key={audioUrl.id} src={audioUrl.url} controls autoPlay />}
             </div>}
           </span>}
-          <button type="button" className="xnts-tools__btn xnts-tools__solo notiz-toolbar__settings" aria-pressed={settingsOpen} onClick={() => setSettingsOpen(!settingsOpen)} aria-expanded={settingsOpen} aria-controls="notizraum-settings" title="Einstellungen" aria-label="Einstellungen">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
-          </button>
-          </div>
-        </div>
       </header>
+      {!focus && (viewMenuOpen || functionMenuOpen || (!inlineCtx && canEdit && ctxOpen && ctxContent())) && <div className="xnts-subbar">
+        {!focus && viewMenuOpen && <div className="xnts-ctx xnts-ctx--menu xnts-ctx--row" onPointerDown={(e) => e.stopPropagation()}>
+          <div id={`${toolbarId}-view`} ref={viewMenuPanelRef} className="xnts-ctx__inner" role="group" aria-label="Ansicht einstellen">
+            <div className="xnts-ctx__group" role="group" aria-label="Bereiche">
+              <span className="xnts-ctx__label">Bereiche</span>
+              <button type="button" className="xnts-ctx__btn" aria-pressed={sidebar} onClick={() => setSidebar((v) => !v)}>{sidebar ? "Seitenliste ausblenden" : "Seitenliste anzeigen"}</button>
+            </div>
+            <CtxSep />
+            <div className="xnts-ctx__group" role="group" aria-label="Zoom">
+              <span className="xnts-ctx__label">Zoom</span>
+              <button type="button" className="xnts-ctx__btn xnts-ctx__info" onClick={() => setZoom(zoomRef.current / 1.25)} aria-label="Verkleinern">−</button>
+              <button type="button" className="xnts-ctx__btn" onClick={() => setZoom(1)} title="Auf 100 Prozent setzen (Strg+0)">{Math.round(zoom * 100)} %</button>
+              <button type="button" className="xnts-ctx__btn xnts-ctx__info" onClick={() => setZoom(zoomRef.current * 1.25)} aria-label="Vergrößern">+</button>
+              <label className="xnts-ctx__slider"><input type="range" min={MIN_Z} max={MAX_Z} step={0.05} value={zoom} onChange={(e) => setZoom(+e.target.value)} aria-label="Zoomstufe" /></label>
+              <button type="button" className="xnts-ctx__btn" onClick={() => setZoom((scRef.current!.clientWidth - 32) / PAGE_W)} title="Seite auf Fensterbreite einpassen">Breite</button>
+            </div>
+            <div className="xnts-ctx__group" role="group" aria-label="Zoom-Schnellwahl">
+              {[0.5, 2, 4, 6, 8].map((z) => <button key={z} type="button" className="xnts-ctx__btn" aria-pressed={Math.abs(zoom - z) < 0.01} onClick={() => setZoom(z)}>{z * 100} %</button>)}
+            </div>
+          </div>
+        </div>}
+        {!focus && functionMenuOpen && <div className="xnts-ctx xnts-ctx--menu xnts-ctx--row" onPointerDown={(e) => e.stopPropagation()}>
+          <div id={`${toolbarId}-function`} ref={functionMenuPanelRef} className="xnts-ctx__inner" role="group" aria-label="Mehr">
+            {canEdit && <><div className="xnts-ctx__group" role="group" aria-label="Papier">
+              <span className="xnts-ctx__label">Papier</span>
+              <select className="xnts-ctx__select" value={tpl} onChange={(e) => setTplState(e.target.value as Tpl)} aria-label="Papiervorlage">
+                <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="grid">Kariert</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
+              </select>
+            </div>
+            <CtxSep /></>}
+            <div className="xnts-ctx__group" role="group" aria-label="PDF">
+              <span className="xnts-ctx__label">PDF</span>
+              {canEdit && <span className="xnts-ctx__slotwrap">
+                <button type="button" className="xnts-ctx__btn" aria-haspopup="true" aria-expanded={colorMenu === "import"} onClick={() => setColorMenu(colorMenu === "import" ? null : "import")}>Importieren <span aria-hidden="true">⌄</span></button>
+                {colorMenu === "import" && <div className="xnts-pop xnts-pop--import" role="menu" aria-label="Importieren">
+                  <strong>Importieren</strong>
+                  <label className="xnts-pop__row" role="menuitem"><b>📄 Dokument / PDF importieren</b><small>PDF, Word (.docx), PowerPoint (.pptx), .txt, .md</small>
+                    <input type="file" accept={IMPORT_ACCEPT} hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void importDocument(f); e.target.value = ""; setColorMenu(null); setFunctionMenuOpen(false); }} /></label>
+                  <label className="xnts-pop__row" role="menuitem"><b>🖼 Bild aus Galerie einfügen</b><small>JPG, PNG, WebP, HEIC</small>
+                    <input type="file" accept={IMAGE_ACCEPT} multiple hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; if (f.length) setPendingImages(f); e.target.value = ""; setColorMenu(null); setFunctionMenuOpen(false); }} /></label>
+                  <label className="xnts-pop__row" role="menuitem"><b>📷 Foto aufnehmen</b><small>Kamera des Geräts (am PC: Dateiauswahl)</small>
+                    <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; if (f.length) setPendingImages(f); e.target.value = ""; setColorMenu(null); setFunctionMenuOpen(false); }} /></label>
+                </div>}
+              </span>}
+              <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); printNote(); }} title="Drucken in Originalgröße (100 %)">Drucken</button>
+              <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); exportPdf(); }}>Als PDF exportieren</button>
+              <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); exportImages(); }}>Als Bild exportieren</button>
+            </div>
+            {canEdit && hasPdf && <><CtxSep />
+            <div className="xnts-ctx__group" role="group" aria-label="Seiten entfernen">
+              <button type="button" className="xnts-ctx__btn xnts-ctx__btn--danger" aria-pressed={pdfDeleteMode} onClick={() => { setFunctionMenuOpen(false); togglePdfDeleteMode(); }}
+                title={pdfDeleteMode ? "Löschmodus beenden – PDF-Seiten können dann nicht mehr gelöscht werden" : "Löschmodus einschalten: an jeder PDF-Seite erscheint ein Löschknopf"}>
+                {pdfDeleteMode ? "🗑 Löschmodus beenden" : "🗑 PDF-Seiten löschen …"}
+              </button>
+            </div></>}
+          </div>
+        </div>}
+        {canEdit && !viewMenuOpen && !functionMenuOpen && !inlineCtx && ctxOpen && ctxContent() && <div className="xnts-ctx xnts-ctx--row" role="toolbar" aria-label="Optionen des Werkzeugs" onPointerDown={(e) => e.stopPropagation()}>
+          <div className="xnts-ctx__inner">{ctxContent()}</div>
+        </div>}
+      </div>}
       </div>
 
 
@@ -4216,11 +4569,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 </button>
                 {pagesMenu && <div className="xnts-pop xnts-pop--pages xnts-pop--menu" role="menu" aria-label="Seitenaktionen" style={pagesMenuAt ? { position: "fixed", top: pagesMenuAt.top, left: pagesMenuAt.left, right: "auto", transform: "none", zIndex: 60 } : undefined}>
                   <strong>Seiten</strong>
-                  <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setPagesMenu(false); const last = blocksRef.current[blocksRef.current.length - 1]; if (last) { setBlocks((list) => list.map((x) => (x.id === last.id ? { ...x, height: x.height + A4_H } : x))); scRef.current?.scrollTo({ top: (tops[last.id] + last.height) * zoom - 40, behavior: "smooth" }); flash("Neue Seite am Ende angefügt"); } }}><b>＋ Neue Seite</b><small>am Ende</small></button>
+                  <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setPagesMenu(false); const last = blocksRef.current[blocksRef.current.length - 1]; if (last) { setBlocks((list) => list.map((x) => (x.id === last.id ? { ...x, height: x.height + pageH } : x))); scRef.current?.scrollTo({ top: (tops[last.id] + last.height) * zoom - 40, behavior: "smooth" }); flash("Neue Seite am Ende angefügt"); } }}><b>＋ Neue Seite</b><small>am Ende</small></button>
                   <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setPagesMenu(false); setCtxOpen(true); setTool("space"); }}><b>⇕ Mehr Platz einfügen</b><small>tippen &amp; ziehen</small></button>
                   <label className="xnts-pop__row" role="menuitem"><b>▦ Papiervorlage</b>
                     <select className="xnts-ctx__select" value={tpl} onChange={(e) => { setTplState(e.target.value as Tpl); setPagesMenu(false); }} aria-label="Papiervorlage">
-                      <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="grid">Kariert</option><option value="dots">Punktraster</option>
+                      <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="grid">Kariert</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
                     </select></label>
                 </div>}
               </span>}</div>
@@ -4283,75 +4636,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         <div className="relative flex flex-1 min-w-0">
         <canvas ref={laserCv} className="xnts-laser-layer" aria-hidden="true" />
         {canEdit && !focus && <div className="xnts-sidetools" style={{ left: `max(8px, calc(50% - ${Math.round((PAGE_W * zoom) / 2)}px - 90px))` }}>
-          <div className="xnts-sidetools__hist" role="group" aria-label="Rückgängig und Wiederholen">
-            <button type="button" onClick={undo} disabled={!canUndo} title="Rückgängig (Strg+Z)" aria-label="Rückgängig">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
-            </button>
-            <button type="button" onClick={redo} disabled={!canRedo} title="Wiederholen (Strg+Y)" aria-label="Wiederholen">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
-            </button>
-          </div>
           <button type="button" className="xnts-sidetools__space" aria-pressed={tool === "space"} onClick={() => { setCtxOpen(true); if (tool === "space") pickTool("pen"); else setTool("space"); }} title="Mehr Platz einfügen: auf die Seite tippen und nach unten ziehen" aria-label="Mehr Platz einfügen">{toolIcon("space")}</button>
-        </div>}
-        {!focus && viewMenuOpen && <div className="xnts-ctx xnts-ctx--menu" onPointerDown={(e) => e.stopPropagation()}>
-          <div id={`${toolbarId}-view`} ref={viewMenuPanelRef} className="xnts-ctx__inner" role="group" aria-label="Ansicht einstellen">
-            <div className="xnts-ctx__group" role="group" aria-label="Bereiche">
-              <span className="xnts-ctx__label">Bereiche</span>
-              <button type="button" className="xnts-ctx__btn" aria-pressed={sidebar} onClick={() => setSidebar((v) => !v)}>{sidebar ? "Seitenliste ausblenden" : "Seitenliste anzeigen"}</button>
-              <button type="button" className="xnts-ctx__btn" aria-pressed={toolbarCollapsed} onClick={() => setToolbarCollapsed((v) => !v)}>{toolbarCollapsed ? "Leiste erweitern" : "Leiste verkleinern"}</button>
-            </div>
-            <CtxSep />
-            <div className="xnts-ctx__group" role="group" aria-label="Zoom">
-              <span className="xnts-ctx__label">Zoom</span>
-              <button type="button" className="xnts-ctx__btn xnts-ctx__info" onClick={() => setZoom(zoomRef.current / 1.25)} aria-label="Verkleinern">−</button>
-              <button type="button" className="xnts-ctx__btn" onClick={() => setZoom(1)} title="Auf 100 Prozent setzen (Strg+0)">{Math.round(zoom * 100)} %</button>
-              <button type="button" className="xnts-ctx__btn xnts-ctx__info" onClick={() => setZoom(zoomRef.current * 1.25)} aria-label="Vergrößern">+</button>
-              <label className="xnts-ctx__slider"><input type="range" min={MIN_Z} max={MAX_Z} step={0.05} value={zoom} onChange={(e) => setZoom(+e.target.value)} aria-label="Zoomstufe" /></label>
-              <button type="button" className="xnts-ctx__btn" onClick={() => setZoom((scRef.current!.clientWidth - 32) / PAGE_W)} title="Seite auf Fensterbreite einpassen">Breite</button>
-            </div>
-            <div className="xnts-ctx__group" role="group" aria-label="Zoom-Schnellwahl">
-              {[0.5, 2, 4, 6, 8].map((z) => <button key={z} type="button" className="xnts-ctx__btn" aria-pressed={Math.abs(zoom - z) < 0.01} onClick={() => setZoom(z)}>{z * 100} %</button>)}
-            </div>
-          </div>
-        </div>}
-        {!focus && functionMenuOpen && <div className="xnts-ctx xnts-ctx--menu" onPointerDown={(e) => e.stopPropagation()}>
-          <div id={`${toolbarId}-function`} ref={functionMenuPanelRef} className="xnts-ctx__inner" role="group" aria-label="Mehr">
-            {canEdit && <><div className="xnts-ctx__group" role="group" aria-label="Papier">
-              <span className="xnts-ctx__label">Papier</span>
-              <select className="xnts-ctx__select" value={tpl} onChange={(e) => setTplState(e.target.value as Tpl)} aria-label="Papiervorlage">
-                <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="grid">Kariert</option><option value="dots">Punktraster</option>
-              </select>
-            </div>
-            <CtxSep /></>}
-            <div className="xnts-ctx__group" role="group" aria-label="PDF">
-              <span className="xnts-ctx__label">PDF</span>
-              {canEdit && <span className="xnts-ctx__slotwrap">
-                <button type="button" className="xnts-ctx__btn" aria-haspopup="true" aria-expanded={colorMenu === "import"} onClick={() => setColorMenu(colorMenu === "import" ? null : "import")}>Importieren <span aria-hidden="true">⌄</span></button>
-                {colorMenu === "import" && <div className="xnts-pop xnts-pop--import" role="menu" aria-label="Importieren">
-                  <strong>Importieren</strong>
-                  <label className="xnts-pop__row" role="menuitem"><b>📄 Dokument / PDF importieren</b><small>PDF, Word (.docx), PowerPoint (.pptx), .txt, .md</small>
-                    <input type="file" accept={IMPORT_ACCEPT} hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void importDocument(f); e.target.value = ""; setColorMenu(null); setFunctionMenuOpen(false); }} /></label>
-                  <label className="xnts-pop__row" role="menuitem"><b>🖼 Bild aus Galerie einfügen</b><small>JPG, PNG, WebP, HEIC</small>
-                    <input type="file" accept={IMAGE_ACCEPT} multiple hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; if (f.length) setPendingImages(f); e.target.value = ""; setColorMenu(null); setFunctionMenuOpen(false); }} /></label>
-                  <label className="xnts-pop__row" role="menuitem"><b>📷 Foto aufnehmen</b><small>Kamera des Geräts (am PC: Dateiauswahl)</small>
-                    <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; if (f.length) setPendingImages(f); e.target.value = ""; setColorMenu(null); setFunctionMenuOpen(false); }} /></label>
-                </div>}
-              </span>}
-              <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); printNote(); }} title="Drucken in Originalgröße (100 %)">Drucken</button>
-              <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); exportPdf(); }}>Als PDF exportieren</button>
-              <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); exportImages(); }}>Als Bild exportieren</button>
-            </div>
-            {canEdit && hasPdf && <><CtxSep />
-            <div className="xnts-ctx__group" role="group" aria-label="Seiten entfernen">
-              <button type="button" className="xnts-ctx__btn xnts-ctx__btn--danger" aria-pressed={pdfDeleteMode} onClick={() => { setFunctionMenuOpen(false); togglePdfDeleteMode(); }}
-                title={pdfDeleteMode ? "Löschmodus beenden – PDF-Seiten können dann nicht mehr gelöscht werden" : "Löschmodus einschalten: an jeder PDF-Seite erscheint ein Löschknopf"}>
-                {pdfDeleteMode ? "🗑 Löschmodus beenden" : "🗑 PDF-Seiten löschen …"}
-              </button>
-            </div></>}
-          </div>
-        </div>}
-        {canEdit && !focus && !viewMenuOpen && !functionMenuOpen && ctxOpen && ctxContent() && <div className="xnts-ctx" role="toolbar" aria-label="Optionen des Werkzeugs" onPointerDown={(e) => e.stopPropagation()}>
-          <div className="xnts-ctx__inner">{ctxContent()}</div>
         </div>}
         {focus && <div className={"xnts-focusbar" + (focusMini ? " is-mini" : "") + (focusMenu || colorMenu?.startsWith("focus") ? " has-pop" : "")} role="toolbar" aria-label="Fokus-Leiste">
           {!focusMini && onLibrary && <span className="xnts-focusbar__wrap">
@@ -4403,7 +4688,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </div>}
         <div ref={scRef} className="xnts-canvas-scroll flex-1 min-w-0 overflow-auto relative" style={{ touchAction: IS_IOS ? "pan-x pan-y" : "none", WebkitOverflowScrolling: "touch", cursor: tool === "laser" ? "none" : readOnly ? "grab" : tool === "lasso" ? "crosshair" : tool === "eraser" ? "none" : tool === "text" ? "text" : tool === "sticky" ? "copy" : tool === "space" ? "row-resize" : "default" }}
           onDragEnter={onDragEnterExt} onDragOver={onDragOverExt} onDragLeave={onDragLeaveExt} onDrop={onDropExt}
-          onPointerDownCapture={() => { if (selImg) setSelImg(null); }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+          onPointerDownCapture={(e) => { if (selImg && !(e.target as Element).closest?.(".xnts-img")) setSelImg(null); if (e.pointerType !== "mouse" || e.buttons === 1) restBar(); }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
           onPointerLeave={(e) => { if (e.pointerType !== "touch" && !gestureOn.current && hover.current) { hover.current = null; schedule(); } }}
           onLostPointerCapture={(e) => { if (e.pointerType !== "touch" && gestureOn.current && e.pointerId === penPointer.current) finishDangling(e); }}
           onContextMenu={(e) => e.preventDefault() /* Stift-Seitentaste und „Gedrückt halten“ unter Windows öffnen sonst das Kontextmenü und brechen den Strich ab */}
@@ -4454,19 +4739,35 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 </div>
               ))}
               {imagesRef.current.map((im0) => { const inGroup = sel.current.has(im0.id), im = liveImage(im0), on = selImg === im.id || inGroup, editable = canEdit && tool === "lasso" && !pdfDeleteMode;
-                // Teil einer gemischten Lasso-Auswahl: Ereignisse gehen an die Zeichenfläche (gemeinsam verschieben/skalieren mit den Griffen der Auswahl)
-                return <div key={im.id} className={"xnts-img" + (on ? " is-selected" : "")} style={{ left: im.x, top: (tops[im.blockId] ?? 0) + im.y, width: im.w, height: im.h, pointerEvents: editable && !inGroup ? "auto" : "none", cursor: editable ? "move" : undefined }}
+                const url = imgUrls[im.assetId], ce = cropEdit?.id === im.id ? cropEdit : null;
+                // Bildinhalt (auch eingefärbt) auf der ganzen Bildfläche; bei Zuschnitt verschoben in einem Rahmen mit overflow: hidden
+                const visual = (w: number, h: number, x = 0, y = 0, dim = false) => !url ? <span className="xnts-img__ph">Bild wird geladen …</span>
+                  : im.tint ? <div aria-hidden="true" style={{ position: "absolute", left: x, top: y, width: w, height: h, opacity: dim ? 0.35 : 1, backgroundColor: im.tint, WebkitMaskImage: `url(${url})`, maskImage: `url(${url})`, WebkitMaskSize: "100% 100%", maskSize: "100% 100%", WebkitMaskRepeat: "no-repeat", maskRepeat: "no-repeat" }} />
+                  : <img src={url} alt="" draggable={false} style={{ position: "absolute", left: x, top: y, width: w, height: h, maxWidth: "none", opacity: dim ? 0.35 : 1 }} />;
+                if (ce) { // Zuschneiden: ganzes Bild blass, Ausschnitt hell mit schwarzen Eckgriffen
+                  const fb = fullBox(im0), c = ce.c, cw = c.w * fb.w, chh = c.h * fb.h;
+                  return <div key={im.id} className="xnts-img xnts-img--crop" style={{ left: fb.x, top: (tops[im.blockId] ?? 0) + fb.y, width: fb.w, height: fb.h }}>
+                    {visual(fb.w, fb.h, 0, 0, true)}
+                    <div className="xnts-crop" style={{ left: c.x * fb.w, top: c.y * fb.h, width: cw, height: chh }} onPointerDown={(e) => startCropDrag(e, 4)}>
+                      <div className="xnts-crop__clip">{visual(fb.w, fb.h, -c.x * fb.w, -c.y * fb.h)}</div>
+                      <i className="xnts-crop__grid" aria-hidden="true" />
+                      {([0, 1, 2, 3] as const).map((k) => <span key={k} className={"xnts-crop__handle xnts-crop__handle--" + ["tl", "tr", "br", "bl"][k]} style={{ transform: `scale(${1 / zoom})` }} onPointerDown={(e) => startCropDrag(e, k)} />)}
+                    </div>
+                  </div>;
+                }
+                const c = im.crop, fw = c ? im.w / c.w : im.w, fh = c ? im.h / c.h : im.h;
+                // Teil einer gemischten Lasso-Auswahl: Ereignisse gehen an die Zeichenfläche (gemeinsam verschieben/skalieren mit den Griffen der Auswahl).
+                // Verankert: nimmt keine Stiftereignisse an – so lassen sich Formeln darauf mit dem Lasso auswählen, löschen und stapeln.
+                return <div key={im.id} className={"xnts-img" + (on ? " is-selected" : "") + (im.anchor ? " is-anchored" : "")} style={{ left: im.x, top: (tops[im.blockId] ?? 0) + im.y, width: im.w, height: im.h, pointerEvents: editable && !inGroup && !im.anchor ? "auto" : "none", cursor: editable && !im.anchor ? "move" : undefined }}
                   onPointerDown={(e) => startImageDrag(e, im0, "move")}>
-                  {imgUrls[im.assetId]
-                    ? im.tint
-                      ? <div aria-hidden="true" style={{ width: "100%", height: "100%", backgroundColor: im.tint, WebkitMaskImage: `url(${imgUrls[im.assetId]})`, maskImage: `url(${imgUrls[im.assetId]})`, WebkitMaskSize: "100% 100%", maskSize: "100% 100%", WebkitMaskRepeat: "no-repeat", maskRepeat: "no-repeat" }} />
-                      : <img src={imgUrls[im.assetId]} alt="" draggable={false} />
-                    : <span className="xnts-img__ph">Bild wird geladen …</span>}
-                  {selImg === im.id && editable && <>
+                  {c ? <div className="xnts-crop__clip">{visual(fw, fh, -c.x * fw, -c.y * fh)}</div> : visual(fw, fh)}
+                  {im.anchor && (on || editable) && <span className="xnts-img__pin" style={{ transform: `scale(${1 / zoom})` }} title="Verankert" aria-label="Verankert">⚓</span>}
+                  {selImg === im.id && editable && !im.anchor && <>
                     <button type="button" className="xnts-img__del" style={{ transform: `scale(${1 / zoom})` }} title="Bild entfernen (Entf)" aria-label="Bild entfernen" onPointerDown={(e) => e.stopPropagation()} onClick={() => deleteImage(im.id)}>✕</button>
-                    {([0, 1, 2, 3] as const).map((c) => ( // Griffe an allen vier Ecken; die gegenüberliegende Ecke bleibt stehen
-                      <span key={c} className={"xnts-img__handle xnts-img__handle--" + ["tl", "tr", "br", "bl"][c]} style={{ transform: `scale(${1 / zoom})` }} title="Ziehen: Größe ändern" onPointerDown={(e) => startImageDrag(e, im, "resize", c)} />
+                    {([0, 1, 2, 3] as const).map((k) => ( // Griffe an allen vier Ecken; die gegenüberliegende Ecke bleibt stehen
+                      <span key={k} className={"xnts-img__handle xnts-img__handle--" + ["tl", "tr", "br", "bl"][k]} style={{ transform: `scale(${1 / zoom})` }} title={im.free ? "Ziehen: Breite und Höhe frei ändern" : "Ziehen: Größe ändern (Seitenverhältnis bleibt)"} onPointerDown={(e) => startImageDrag(e, im, "resize", k)} />
                     ))}
+                    {im.free && ([4, 5, 6, 7] as const).map((k) => <span key={k} className={"xnts-img__edge xnts-img__edge--" + ["n", "e", "s", "w"][k - 4]} style={{ transform: `scale(${1 / zoom})` }} title="Ziehen: nur in diese Richtung" onPointerDown={(e) => startImageDrag(e, im, "resize", k)} />)}
                   </>}
                 </div>; })}
               {stickiesRef.current.filter((n) => tops[n.blockId] !== undefined).map((n) => (
@@ -4494,7 +4795,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               {spacePreview && <div className="xnts-space-preview" style={{ top: spacePreview.top, height: Math.max(2, spacePreview.h) }}><span>＋ {Math.round(spacePreview.h)} px Platz</span></div>}
               {pageMarkers && pageBreaks.map((y) => (
                 <div key={"a4-" + y} className="xnts-a4-break" aria-hidden="true" style={{ top: y, "--a4-line": `${Math.max(1, 1.5 / zoom)}px`, "--a4-s": `${1 / Math.min(1, zoom)}` } as React.CSSProperties}>
-                  <span>A4 · neue Druckseite</span>
+                  <span>{fmt ? `${fmt.size === "Letter" ? "Letter" : fmt.size}${fmt.orient === "quer" ? " quer" : ""}` : "A4"} · neue Druckseite</span>
                 </div>
               ))}
             </div>
@@ -4579,6 +4880,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             <button className={btn(false)} aria-label="Einstellungen schließen" onClick={() => setSettingsOpen(false)}>✕</button>
           </div>
           <div className="space-y-5 py-4">
+            <section className="notiz-settings-section xnts-settings-look">
+              <h3>Darstellung</h3>
+              <LookPicker dark={darkMode} onDark={(d) => onThemeChange(d ? "dark" : "light")} />
+            </section>
             <section className="notiz-settings-section">
               <h3>App-Design</h3><label htmlFor="app-theme">Erscheinungsbild</label>
               <select id="app-theme" value={theme} onChange={(e) => onThemeChange(e.target.value as ThemePreference)} className="notiz-settings-select">
@@ -4595,14 +4900,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             <section className="notiz-settings-section">
               <h3>Zwischenraum</h3><label htmlFor="settings-template">Papierlayout</label>
               <select id="settings-template" disabled={readOnly} value={tpl} onChange={(e) => setTplState(e.target.value as Tpl)} className="notiz-settings-select">
-                <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="grid">Kariert</option><option value="dots">Punktraster</option>
+                <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="grid">Kariert</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
               </select><p>Gilt für eingefügte Schreibflächen zwischen PDF-Seiten. Das Raster bleibt an der Seite verankert.</p>
               <label className="notiz-check-row"><input type="checkbox" checked={pageMarkers} onChange={(e) => setPageMarkers(e.target.checked)} /><span><strong>A4-Seitengrenzen anzeigen</strong><small>Zeigt wie das Ende eines Blatts, wo eine neue A4-Druckseite beginnt. Genau dort trennt auch der Druck; PDF-Seiten werden einzeln gedruckt.</small></span></label>
             </section>
             <section className="notiz-settings-section">
               <h3>Linien &amp; Formen</h3><label htmlFor="settings-line-style">Linienstil</label>
               <select id="settings-line-style" value={lineStyle} onChange={(e) => setLineStyle(e.target.value as LineStyle)} className="notiz-settings-select">
-                {[...PEN_STROKE_STYLES, ...LINE_STYLES.filter((l) => !PEN_STROKE_STYLES.some((p) => p.id === l.id))].map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
+                {[...PEN_STROKE_STYLES, ...LINE_STYLES.filter((l) => l.id !== "wavy" && !PEN_STROKE_STYLES.some((p) => p.id === l.id))].map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
               </select>
               <label className="notiz-check-row"><input type="checkbox" checked={smartShapesEnabled} onChange={(e) => setSmartShapesEnabled(e.target.checked)} /><span><strong>Smart Shapes</strong><small>Linien, Rechtecke, Dreiecke und Kreise beim Halten (0,5 s) glätten – Start, Ende und Winkel bleiben erhalten. Nur exakt fluchtende Linien (≤ 2,5°) werden automatisch verlängert; ein Hinweis zeigt das an.</small></span></label>
               <label className="notiz-check-row"><input type="checkbox" checked={autoStraighten} disabled={!smartShapesEnabled} onChange={(e) => setAutoStraighten(e.target.checked)} /><span><strong>Linien automatisch begradigen</strong><small>Gerade gezogene Linien und Leitungen mit Knicken werden beim Absetzen sofort begradigt – ohne Lasso und ohne Halten. Winkel, Start und Ende bleiben erhalten. Buchstaben wie l, t, 1 oder I (kurze Striche und Striche mitten in Handschrift) bleiben unverändert. „Rückgängig“ stellt den Freihandstrich wieder her.</small></span></label>
@@ -4639,7 +4944,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             </section>
             <section className="notiz-settings-section">
               <h3>Werkzeugleiste</h3>
-              <label className="notiz-check-row"><input type="checkbox" checked={toolbarCollapsed} onChange={(e) => setToolbarCollapsed(e.target.checked)} /><span><strong>Werkzeugleiste minimieren</strong><small>Die Schnellleiste mit Linienarten, Farben und Stiftstärke bleibt sichtbar.</small></span></label>
+              {/* „Werkzeugleiste minimieren“ ersetzt durch Darstellung › Leiste (Kompakt/Standard) und den Ruhezustand */}
             </section>
             <section className="notiz-settings-section">
               <h3>Speicherung &amp; Export</h3><p><span className="xnts-status xnts-status--local">lokal gespeichert</span> Notizen und PDFs werden lokal auf diesem Gerät gespeichert (IndexedDB).</p>
@@ -4676,10 +4981,18 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </div>
       )}
       {showBar && (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-6 z-30 flex flex-wrap justify-center items-center gap-2 p-2 rounded-2xl bg-white/95 border border-slate-200 shadow-xl select-none max-w-[calc(100%-24px)]"
+        <div className="xnts-actionbar absolute left-1/2 -translate-x-1/2 bottom-6 z-30 flex flex-wrap justify-center items-center gap-2 p-2 rounded-2xl bg-white/95 border border-slate-200 shadow-xl select-none max-w-[calc(100%-24px)]"
           style={{ marginBottom: "env(safe-area-inset-bottom, 0px)", touchAction: "manipulation" }}>
+          {cropEdit ? <>
+            <span className="px-2 text-sm text-slate-600">Zuschneiden: Ecken ziehen · Ausschnitt verschieben</span>
+            {([["Frei", null], ["Quadrat", 1], ["4:3", 4 / 3], ["16:9", 16 / 9]] as const).map(([l, a]) => <span key={l} className={cropEdit.aspect === a ? "xnts-abtn-on" : undefined}>{abtn(l, () => setCropAspect(a), false)}</span>)}
+            {abtn("Zurücksetzen", () => setCropEdit((ce) => (ce ? { ...ce, c: FULL_CROP, aspect: null } : ce)), false)}
+            {abtn("Abbrechen", () => setCropEdit(null), false)}
+            {abtn("✓ Fertig", finishCrop, false)}
+          </> : <>
           {tool === "lasso" && lassoOverPdf() && abtn("PDF-Ausschnitt kopieren", () => void copyPdfCut(), false)}
-          {abtn("Kopieren", copySel, sel.current.size === 0)}
+          {tool === "lasso" && sel.current.size > 0 && abtn("▭ In Rechteck", lassoToRect, false)}
+          {abtn("Kopieren", copySel, sel.current.size === 0 && !selImg)}
           {abtn("Einfügen", pasteClip, !clipFilled)}
           {abtn("Löschen", deleteSel, sel.current.size === 0 && !selImg)}
           {abtn("Als Bild teilen", () => void exportSelectionImage(), sel.current.size === 0 && !selImg)}
@@ -4691,16 +5004,18 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 className="w-12 h-12 rounded-full border-2 border-white shadow ring-1 ring-slate-300 active:scale-95" />
             ))}
             {selImg && imagesRef.current.find((im) => im.id === selImg)?.tint && abtn("Originalfarbe", () => tintSelImage(undefined), false)}
-            {selImg && !sel.current.size && <>
-              {abtn("− Kleiner", () => scaleSelImage(0.8), false)}
-              {abtn("＋ Größer", () => scaleSelImage(1.25), false)}
-              {abtn("Seitenbreite", () => scaleSelImage("fit"), false)}
-            </>}
+            {selImg && !sel.current.size && (() => { const im = imagesRef.current.find((x) => x.id === selImg); return im && <>
+              {!im.anchor && abtn("✂ Zuschneiden", startCrop, false)}
+              {!im.anchor && abtn("Seitenbreite", () => scaleSelImage("fit"), false)}
+              {!im.anchor && abtn(im.free ? "Seitenverhältnis: frei" : "Seitenverhältnis: fest", toggleImgFree, false)}
+            </>; })()}
+            {(sel.current.size > 0 || !!selImg) && abtn(selAnchorState().any ? "⚓ Anker lösen" : "⚓ Anker setzen", toggleAnchor, false)}
             {sel.current.size > 0 && <>
               {abtn("Dünner", () => resizeSel(0.8), false)}
               {abtn("Dicker", () => resizeSel(1.25), false)}
               {abtn(selFillable().length && selFillable().every((x) => x.fill) ? "Leeren" : "Füllen", toggleFillSel, selFillable().length === 0)}
             </>}
+          </>}
           </>}
         </div>
       )}

@@ -7,6 +7,7 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Änderung an Bedienung, Gestaltung oder Funktionen wird zuerst als **interaktive Vorlage** (anklickbarer Entwurf) erstellt und mit dem Projektinhaber abgestimmt.
 - Erst nach ausdrücklicher Erlaubnis wird die Änderung in der App umgesetzt. Kommentare zur Vorlage werden in der Vorlage selbst eingearbeitet.
 - Aktuelle Vorlage der Werkzeugleiste: Artefakt „XNTS Werkzeugleiste – Vorlage“ (Zeichenflächen: normale Leiste, Fokusmodus, Zuordnung).
+- Vorlage Glas-Design/Neue Notiz/Anker/Zuschneiden (Dez. 2026) ist freigegeben und in 1.0.31 umgesetzt. Ausführliches Wissen, Schutzbereiche und frühere Fehler: Obsidian-Tresor „XNTS-Wissen“.
 - Ausnahme: reine Fehlerbehebungen ohne sichtbare Bedienänderung (z. B. Darstellungsfehler) dürfen direkt erfolgen und werden danach gemeldet.
 
 ## Veröffentlichung
@@ -57,6 +58,19 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - A4-Grenzen erscheinen auf allen Schreibflächen als sanfter Schimmer mit feiner auslaufender Linie – auch in Notizen mit PDF (im eingefügten Platz und im freien Bereich), nie über PDF-Seiten; abschaltbar in den Einstellungen. Die Seitenliste ist eine Liste der Seiten.
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
+
+### Version 1.0.31 (Dezember 2026, Glas-Design, Neue Notiz, Anker, Zuschneiden, DIN-Linien – freigegebene Vorlage vom 16./17.12.)
+
+- **Glas-Design statt Ocker/Gelb:** Themen Klar · Graphit (dunkel, folgt dem Hell/Dunkel-Schalter) · Perlmutt · Gold und eine Akzentfarbe (Auto oder 7 Farben) unter Einstellungen › Darstellung bzw. Startseite › Zahnrad. Gilt für Start, Bibliothek und Notiz (`src/look.ts`, `src/LookPicker.tsx`, `<html data-look>` + `--g-accent`; CSS-Block „XNTS Glas-Design“ am Ende von `src/style.css`). Eigene Speicherschlüssel `xnts-look`, `xnts-accent`, `xnts-bar-layout`. **Das Papier bleibt in jedem Thema hell und unverändert.**
+- **Leiste in einer Zeile (Kompakt, Standard wählbar):** ☰ (Start/Bibliothek, Seiten, Fokus, Ansicht, Einstellungen klappen in der Zeile auf) · 6 Hauptwerkzeuge · ⋯ (Notizzettel, Labor, Funktion, Laser; nochmal ⋯ = Mehr-Menü) · in Kompakt ab 1280 px die Werkzeug-Optionen direkt daneben · Rückgängig/Wiederholen · Zoom-Chip (antippen: − / + / Seitenbreite) · Titel mit Speicherpunkt · Mikro. Feste Höhe 52 px ohne Umbruch. Optionen in der zweiten Zeile liegen ÜBER dem Papierbereich – das Papier rutscht nach unten, nichts verdeckt es.
+- **Ruhezustand:** Beim Schreiben schrumpft die Leiste auf aktives Werkzeug, Rückgängig, Zoom, Titel (nur `data-idle` am DOM, kein React-Neuzeichnen, Höhe bleibt gleich). Antippen/Überfahren klappt sie wieder auf.
+- **Stift:** ein Knopf „Punkt + Modus + Wert“ öffnet Stärke (3 Schnellwahlen, Regler 0,2–20 px), Druck/Härte und Notiz|Zeichnen. Farbfenster mit Reitern Raster (12 × 10 wie iPadOS) | Spektrum | Regler (RGB/Hex) + „Meine Farben“ mit ＋.
+- **Linienarten nach DIN ISO 128:** Strichpunkt (Mittellinie), Strich-Zweipunkt, Strichpunkt-Pfeil, Freihandlinie (Welle, nur Anzeige – gespeichert bleiben 2 Endpunkte, Winkel weiter änderbar). Linienwerkzeug › „DIN“ mit Vorgaben (Art + Breite). Strichpunkt/Zweipunkt auch als Stift-Strichart (gilt für Formen) und im PDF-Export.
+- **Lasso:** „▭ In Rechteck“ glättet die Schleife zur Box und wählt alles darin. **Anker** (`anchor` an Strich/Bild): Verankertes bleibt beim Verschieben/Skalieren/Löschen liegen, nimmt keine Stiftereignisse an (Lasso darüber geht), wird beim Kopieren mitgenommen; eingefügte Kopien sind wieder frei. „⚓ Anker lösen“ in der Auswahlleiste. Kopieren nimmt jetzt auch Bilder mit.
+- **Bilder/PDF-Ausschnitte:** Eckgriffe proportional, „Seitenverhältnis frei“ schaltet Kantengriffe (eine Richtung) frei, Einrasten auf Seitenbreite. **Zuschneiden** (nicht zerstörend, `crop` 0–1 am Bild): Ecken/Ausschnitt ziehen, Frei/Quadrat/4:3/16:9, Zurücksetzen. Zuschnitt gilt auch im Export. „Kleiner/Größer“-Knöpfe entfernt.
+- **Neue Notiz:** Name, eigene Vorlagen (lokal, `xnts-note-templates`, speichern/entfernen), Format A5/A4/A3/US Letter/Endlos, Hoch/Quer, Papier kariert/liniert/Punkte/**Millimeter**/blanko, Vorschau mit mm (`src/NewNoteDialog.tsx`, `src/pageFormat.ts`). Format wird in der Notiz als `fmt` gespeichert; ältere Notizen ohne `fmt` = A4 hoch wie bisher (1123 Einheiten). Breite bleibt immer 794 – das Format ändert nur Seitenhöhe/-umbruch und die echte Größe im PDF.
+- **Fehlerbehebungen (Branch xnts-dez):** Bildexport bis ≈ 400 dpi (`maxCanvasScale`), Einfügen an angetippter Stelle bzw. Bildschirmmitte, Kritzelradierer für „Wischen“ (sweep) ohne Schrift-Fehllöschung (Tests).
+- Prüfung: Typprüfung ohne neue Fehler, 135 Tests grün, Vorschau im Browser (Kompakt/Standard, Klar/Graphit, 1366/1194/820 px). Auf dem iPad noch zu prüfen: Ruhezustand beim Schreiben, Zuschneiden mit Pencil, Anker mit gestapelten Formeln.
 
 ### Version 1.0.30 (Dezember 2026, Formelzeichen, Tabellen, Funktionsfenster, Faltung)
 

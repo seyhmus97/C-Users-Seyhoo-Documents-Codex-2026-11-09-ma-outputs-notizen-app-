@@ -8,7 +8,10 @@ export function shouldAttemptScribbleErase(enabled: boolean, activeTool: string,
   return enabled && drawing(activeTool) && drawing(strokeTool);
 }
 
-export type ScribbleInfo = { bounds: { x0: number; y0: number; x1: number; y1: number }; overdraw: number; fill: number; zigzag: boolean; reversals?: number; loops?: boolean };
+export type ScribbleInfo = { bounds: { x0: number; y0: number; x1: number; y1: number }; overdraw: number; fill: number; zigzag: boolean; reversals?: number; loops?: boolean;
+  /** Dichtes Auf-und-ab, das über ein Wort wandert (so streicht man meist ein Wort durch). Sieht aus wie Schreibschrift
+   *  (m, ii, nun) – löscht deshalb nur, was es fast vollständig und dicht übermalt (siehe scribbleCovers). */
+  sweep?: boolean };
 
 /** Prüft, ob der Strich ein Kritzel ist. `unit` = Länge eines Bildschirmpixels in Dokumentkoordinaten (1/Zoom). */
 export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
@@ -132,7 +135,26 @@ export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
   }
   const circling = Math.abs(signed) >= 5 * Math.PI && turning >= 6 * Math.PI;
   const knot = overdraw >= 1.9 && fill >= 0.22 && length / diag >= 4.5 && (circling || sharp >= 6);
-  return zigzag || knot ? { bounds: { x0, y0, x1, y1 }, overdraw, fill, zigzag, reversals: Math.max(sharp, projRev), loops: circling } : null;
+  if (zigzag || knot) return { bounds: { x0, y0, x1, y1 }, overdraw, fill, zigzag, reversals: Math.max(sharp, projRev), loops: circling };
+  // Wandernder Zickzack („Durchstreichen“ wie in GoodNotes): viele dichte Auf-und-ab-Züge quer zur Hauptrichtung, die
+  // über ein Wort laufen. Mindestens fünf Züge, jeder über ≥ 60 % der Höhe, Vorschub je Zug ≤ 45 % der Höhe.
+  {
+    const cx = -Math.sin(ang), cy = Math.cos(ang), ux = Math.cos(ang), uy = Math.sin(ang);
+    let m0 = Infinity, m1 = -Infinity, a0 = Infinity, a1 = -Infinity;
+    for (const p of rs) { const v = p.x * cx + p.y * cy, u = p.x * ux + p.y * uy; if (v < m0) m0 = v; if (v > m1) m1 = v; if (u < a0) a0 = u; if (u > a1) a1 = u; }
+    const H = m1 - m0, hyst = 0.6 * H;
+    let legs = 0, dir = 0, hi = rs[0].x * cx + rs[0].y * cy, lo = hi;
+    for (const p of rs) {
+      const v = p.x * cx + p.y * cy;
+      if (v > hi) hi = v; if (v < lo) lo = v;
+      if (dir === 0) { if (v > lo + hyst) { dir = 1; hi = v; legs = 1; } else if (v < hi - hyst) { dir = -1; lo = v; legs = 1; } continue; }
+      if (dir > 0 && v < hi - hyst) { legs++; dir = -1; lo = v; }
+      else if (dir < 0 && v > lo + hyst) { legs++; dir = 1; hi = v; }
+    }
+    if (H >= 6 * unit && legs >= 5 && (a1 - a0) / legs <= 0.45 * H && length / diag > 3)
+      return { bounds: { x0, y0, x1, y1 }, overdraw, fill, zigzag: false, reversals: legs - 1, loops: false, sweep: true };
+  }
+  return null;
 }
 
 const segDist = (p: P, a: P, b: P) => {
@@ -148,6 +170,11 @@ export function scribbleCovers(scratch: P[], info: ScribbleInfo, target: P[], ra
   const { x0, y0, x1, y1 } = info.bounds, m = radius;
   let inside = 0;
   for (const p of target) if (p.x >= x0 - m && p.x <= x1 + m && p.y >= y0 - m && p.y <= y1 + m) inside++;
+  // Dicht übermalt: liegt das Ziel größtenteils im Kritzel und sind die meisten seiner Punkte vom Kritzel bedeckt, ist es
+  // eindeutig durchgestrichen – auch wenn die Züge parallel zu seinen Linien laufen (kaum echte Kreuzungen, z. B. „l“).
+  const dense = inside / target.length >= 0.6 && coveredShare(scratch, target, radius) >= 0.6;
+  if (info.sweep) return dense; // wandernder Zickzack: nur, was er wirklich übermalt (Schreibschrift daneben bleibt)
+  if (dense) return true;
   // Ein nachgezogener Buchstabe (n, r, d, e …) sieht für die Erkennung wie ein kurzes Kritzel aus. Damit er den
   // Nachbarbuchstaben, den er beim Schreiben nur berührt, nicht löscht (Schrift verschwand), muss ein Kritzel sein Ziel
   // wirklich durchstreichen (mehrfach kreuzen) – oder fast vollständig darüberliegen.
@@ -173,6 +200,17 @@ export function scribbleCovers(scratch: P[], info: ScribbleInfo, target: P[], ra
   return false;
 }
 
+/** Anteil der Zielpunkte, die höchstens `radius` vom Kritzelpfad entfernt sind. */
+function coveredShare(scratch: P[], target: P[], radius: number): number {
+  const step = Math.max(1, Math.ceil(scratch.length / 260)), tStep = Math.max(1, Math.ceil(target.length / 120));
+  let n = 0, hit = 0;
+  for (let j = 0; j < target.length; j += tStep) {
+    const q = target[j]; n++;
+    for (let i = step; i < scratch.length; i += step) if (segDist(q, scratch[i - step], scratch[i]) <= radius) { hit++; break; }
+  }
+  return n ? hit / n : 0;
+}
+
 const segmentsCross = (a: P, b: P, c: P, d: P) => {
   const o = (p: P, q: P, r: P) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
   const d1 = o(c, d, a), d2 = o(c, d, b), d3 = o(a, b, c), d4 = o(a, b, d);
@@ -184,5 +222,5 @@ export function scribbleCoversRect(info: ScribbleInfo, r: { x0: number; y0: numb
   const b = info.bounds;
   const ix = Math.max(0, Math.min(b.x1, r.x1) - Math.max(b.x0, r.x0)), iy = Math.max(0, Math.min(b.y1, r.y1) - Math.max(b.y0, r.y0));
   const area = Math.max(1, (r.x1 - r.x0) * (r.y1 - r.y0));
-  return (ix * iy) / area >= 0.3;
+  return (ix * iy) / area >= (info.sweep ? 0.6 : 0.3);
 }

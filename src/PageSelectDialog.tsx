@@ -7,7 +7,8 @@ import { formatPageRange, parsePageRange } from "./pageRange";
 
 export type PageSelectSuggestion = { pages: number[]; note: string };
 /** Bild-Export: Format, Schärfe (Faktor zur Bildschirmgröße 100 %) und ob nur die Mitschrift ohne Papier/PDF exportiert wird */
-export type ImageExportOptions = { fmt: "png" | "jpg"; scale: 1 | 2 | 3; inkOnly: boolean };
+/** scale 6 = „Maximal“: so scharf, wie das Gerät ein Bild erzeugen kann (A4 ≈ 4,2× ≈ 400 dpi) */
+export type ImageExportOptions = { fmt: "png" | "jpg"; scale: 2 | 3 | 6; inkOnly: boolean };
 export type PageSelectResult = { pages: number[]; insertAt: string; image?: ImageExportOptions };
 
 type Props = {
@@ -34,7 +35,7 @@ export default function PageSelectDialog({ mode, title, subtitle, pageCount, pag
   const [picked, setPicked] = useState<Set<number>>(() => new Set(Array.from({ length: pageCount }, (_, i) => i)));
   const [insertAt, setInsertAt] = useState(defaultInsert ?? insertOptions?.[0]?.value ?? "end");
   const [hint, setHint] = useState<string | null>(null);
-  const [img, setImg] = useState<ImageExportOptions>({ fmt: "png", scale: 2, inkOnly: false });
+  const [img, setImg] = useState<ImageExportOptions>({ fmt: "png", scale: 6, inkOnly: false });
   const touched = useRef(false);
   const gridRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -149,8 +150,8 @@ export default function PageSelectDialog({ mode, title, subtitle, pageCount, pag
         {imageOptions && <div className="xnts-psd__imgopts" role="group" aria-label="Bildeinstellungen">
           <label><span>Format</span><select value={img.inkOnly ? "png" : img.fmt} disabled={img.inkOnly} onChange={(e) => setImg({ ...img, fmt: e.target.value as "png" | "jpg" })}>
             <option value="png">PNG</option><option value="jpg">JPG (kleiner)</option></select></label>
-          <label><span>Schärfe</span><select value={img.scale} onChange={(e) => setImg({ ...img, scale: +e.target.value as 1 | 2 | 3 })}>
-            <option value={1}>Normal (1×)</option><option value={2}>Scharf (2×)</option><option value={3}>Druck (3×)</option></select></label>
+          <label><span>Schärfe</span><select value={img.scale} onChange={(e) => setImg({ ...img, scale: +e.target.value as 2 | 3 | 6 })}>
+            <option value={6}>Maximal (≈ 400 dpi)</option><option value={3}>Hoch (3×)</option><option value={2}>Klein (2×)</option></select></label>
           <label><span>Hintergrund</span><select value={img.inkOnly ? "ink" : "paper"} onChange={(e) => setImg({ ...img, inkOnly: e.target.value === "ink" })}>
             <option value="paper">Mit Papier/PDF</option><option value="ink">Nur Mitschrift (transparent)</option></select></label>
           {selected.length > 1 && <small>Jede Seite wird ein eigenes Bild – z. B. direkt an WhatsApp schicken. Wo Teilen nicht geht (PC), kommen mehrere Bilder als ZIP.</small>}
