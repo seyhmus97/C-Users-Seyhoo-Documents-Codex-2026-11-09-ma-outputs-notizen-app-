@@ -1,6 +1,7 @@
 export type MathNode =
   | { kind: "number"; value: number }
   | { kind: "x" }
+  | { kind: "param"; name: string }
   | { kind: "unary"; op: "+" | "-"; value: MathNode }
   | { kind: "binary"; op: "+" | "-" | "*" | "/" | "^"; left: MathNode; right: MathNode }
   | { kind: "function"; name: string; value: MathNode };
@@ -18,13 +19,14 @@ const FUNCTIONS: Record<string, (v: number) => number> = {
 const SUPERSCRIPT: Record<string, string> = { "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4", "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9", "⁻": "-" };
 const WORDS = [...Object.keys(FUNCTIONS), "pi", "x", "e"].sort((a, b) => b.length - a.length);
 /** „xsin“ → x, sin · „2xe“ bleibt 2, x, e: zusammengeschriebene Namen in bekannte Wörter zerlegen. */
-const splitName = (name: string): string[] | null => {
+const splitName = (name: string, params = false): string[] | null => {
   if (!name) return [];
-  for (const w of WORDS) if (name.startsWith(w)) { const rest = splitName(name.slice(w.length)); if (rest) return [w, ...rest]; }
+  for (const w of WORDS) if (name.startsWith(w)) { const rest = splitName(name.slice(w.length), params); if (rest) return [w, ...rest]; }
+  if (params) { const rest = splitName(name.slice(1), params); if (rest) return [name[0], ...rest]; } // ein Buchstabe ohne Bedeutung = Regler (a, b, A …)
   return null;
 };
 
-const tokenize = (source: string): Token[] => {
+const tokenize = (source: string, params = false): Token[] => {
   const cleaned = source
     .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+/g, (m) => "^(" + [...m].map((c) => SUPERSCRIPT[c]).join("") + ")")
     .replace(/√\s*\(/g, "sqrt(").replace(/√\s*([A-Za-z0-9.]+)/g, "sqrt($1)")
@@ -44,7 +46,9 @@ const tokenize = (source: string): Token[] => {
     }
     const value = match[1], lower = value.toLowerCase();
     if (/^[A-Za-z]+$/.test(value) && !FUNCTIONS[lower] && !["x", "pi", "e"].includes(lower)) {
-      const parts = splitName(lower);
+      const parts = splitName(lower, params);
+      // Regler behalten Groß-/Kleinschreibung (A und a sind zwei verschiedene Werte)
+      if (parts && params) { let o = 0; for (let k = 0; k < parts.length; k++) { if (parts[k].length === 1 && !["x", "e"].includes(parts[k])) parts[k] = value[o]; o += parts[k].length; } }
       if (parts) { for (const w of parts) tokens.push({ type: "name", value: w }); offset = re.lastIndex; continue; }
     }
     const type: Token["type"] = /^\d|^\./.test(value) ? "number" : /^[a-z]/i.test(value) ? "name" : value === "(" || value === ")" ? "paren" : "op";
@@ -52,8 +56,9 @@ const tokenize = (source: string): Token[] => {
     offset = re.lastIndex;
   }
   const expanded: Token[] = [];
-  const endsAtom = (t?: Token) => !!t && (t.type === "number" || (t.type === "name" && ["x", "pi", "e"].includes(t.value)) || t.value === ")");
-  const startsAtom = (t?: Token) => !!t && (t.type === "number" || (t.type === "name" && (["x", "pi", "e"].includes(t.value) || !!FUNCTIONS[t.value])) || t.value === "(");
+  const isParam = (t: Token) => params && t.value.length === 1;
+  const endsAtom = (t?: Token) => !!t && (t.type === "number" || (t.type === "name" && (["x", "pi", "e"].includes(t.value) || isParam(t))) || t.value === ")");
+  const startsAtom = (t?: Token) => !!t && (t.type === "number" || (t.type === "name" && (["x", "pi", "e"].includes(t.value) || isParam(t) || !!FUNCTIONS[t.value])) || t.value === "(");
   for (const token of tokens) {
     const prev = expanded[expanded.length - 1];
     if (endsAtom(prev) && startsAtom(token)) expanded.push({ type: "op", value: "*" });
@@ -62,8 +67,9 @@ const tokenize = (source: string): Token[] => {
   return expanded;
 };
 
-export const parseMathExpression = (source: string): MathNode => {
-  const tokens = tokenize(source);
+/** `params`: einzelne unbekannte Buchstaben (a, b, k, A …) sind erlaubt und werden zu Reglern. */
+export const parseMathExpression = (source: string, params = false): MathNode => {
+  const tokens = tokenize(source, params);
   if (!tokens.length) throw new Error("Gib eine Funktion ein, zum Beispiel x^2 oder sin(x).");
   let pos = 0;
   const peek = () => tokens[pos];
@@ -108,6 +114,7 @@ export const parseMathExpression = (source: string): MathNode => {
         if (peek()?.value === "(") { take(); const value = expression(); expect(")"); return { kind: "function", name: token.value, value }; }
         return { kind: "function", name: token.value, value: unary() }; // „sin x“, „ln x“ ohne Klammern
       }
+      if (params && token.value.length === 1) return { kind: "param", name: token.value };
       throw new Error(`„${token.value}“ wird noch nicht unterstützt.`);
     }
     throw new Error(`Unerwartetes Zeichen „${token.value}“`);
@@ -118,14 +125,15 @@ export const parseMathExpression = (source: string): MathNode => {
   return tree;
 };
 
-export const evaluateMathExpression = (node: MathNode, x: number): number => {
+export const evaluateMathExpression = (node: MathNode, x: number, params?: Record<string, number>): number => {
   switch (node.kind) {
     case "number": return node.value;
     case "x": return x;
-    case "unary": return node.op === "-" ? -evaluateMathExpression(node.value, x) : evaluateMathExpression(node.value, x);
-    case "function": return FUNCTIONS[node.name](evaluateMathExpression(node.value, x));
+    case "param": return params?.[node.name] ?? 1;
+    case "unary": return node.op === "-" ? -evaluateMathExpression(node.value, x, params) : evaluateMathExpression(node.value, x, params);
+    case "function": return FUNCTIONS[node.name](evaluateMathExpression(node.value, x, params));
     case "binary": {
-      const a = evaluateMathExpression(node.left, x), b = evaluateMathExpression(node.right, x);
+      const a = evaluateMathExpression(node.left, x, params), b = evaluateMathExpression(node.right, x, params);
       if (node.op === "+") return a + b;
       if (node.op === "-") return a - b;
       if (node.op === "*") return a * b;
@@ -133,6 +141,26 @@ export const evaluateMathExpression = (node: MathNode, x: number): number => {
       return Math.pow(a, b);
     }
   }
+};
+
+/** Namen aller Regler (a, b, A …) eines Terms in der Reihenfolge ihres Auftretens. */
+export const paramNames = (node: MathNode, out: string[] = []): string[] => {
+  if (node.kind === "param") { if (!out.includes(node.name)) out.push(node.name); }
+  else if (node.kind === "unary" || node.kind === "function") paramNames(node.value, out);
+  else if (node.kind === "binary") { paramNames(node.left, out); paramNames(node.right, out); }
+  return out;
+};
+
+/** Zahlen im Term als Regler: Position, Wert. Hochzahlen-Zeichen (²) und „log10“ bleiben außen vor. */
+export const numberLiterals = (source: string): { at: number; len: number; value: number }[] =>
+  [...source.matchAll(/(?<![A-Za-z\d.,])\d+(?:[.,]\d+)?/g)].map((m) => ({ at: m.index!, len: m[0].length, value: Number(m[0].replace(",", ".")) }));
+/** Ersetzt eine Zahl im Term. Negatives wird geklammert bzw. mit dem Vorzeichen davor verrechnet (x - 3 → x + 2). */
+export const replaceLiteral = (source: string, lit: { at: number; len: number }, value: number): string => {
+  const num = String(Number(Math.abs(value).toFixed(3))), before = source.slice(0, lit.at), after = source.slice(lit.at + lit.len);
+  if (value >= 0 || num === "0") return before + num + after;
+  const sign = before.match(/([+\-−–])(\s*)$/);
+  if (sign && /[\dA-Za-z)²³]\s*$/.test(before.slice(0, sign.index))) return before.slice(0, sign.index) + (sign[1] === "+" ? "-" : "+") + sign[2] + num + after;
+  return `${before}(-${num})${after}`;
 };
 
 /** Numerische Trapezregel für eine eingegebene Funktion; liefert bei Polstellen/ungültigen Werten NaN. */

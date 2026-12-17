@@ -19,8 +19,8 @@ test("Kritzel werden erkannt", () => {
 
 test("Kritzelradierer reagiert mit Stift und Marker, nicht mit Radierer oder Lasso", () => {
   assert.ok(shouldAttemptScribbleErase(true, "pen", "pen"));
-  assert.ok(shouldAttemptScribbleErase(true, "highlighter", "highlighter"));
-  assert.ok(shouldAttemptScribbleErase(true, "pen", "highlighter"));
+  assert.equal(shouldAttemptScribbleErase(true, "highlighter", "highlighter"), false, "der Textmarker löscht nie");
+  assert.equal(shouldAttemptScribbleErase(true, "pen", "highlighter"), false);
   assert.equal(shouldAttemptScribbleErase(false, "pen", "pen"), false);
   assert.equal(shouldAttemptScribbleErase(true, "eraser", "eraser"), false);
   assert.equal(shouldAttemptScribbleErase(true, "lasso", "pen"), false);

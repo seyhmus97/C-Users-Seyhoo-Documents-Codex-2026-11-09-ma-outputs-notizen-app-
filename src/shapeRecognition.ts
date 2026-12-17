@@ -124,11 +124,59 @@ export const stripEndHooks = <T extends { x: number; y: number }>(pts: T[]): T[]
 };
 
 /* ───────── Formelzeichen per Halten: Wurzel √ und Summe Σ ───────── */
-export type FormulaMatch = { kind: "sqrt"; hook: boolean; anchor: P; pen: P } | { kind: "sigma"; hook: false; anchor: P; pen: P };
+/** base (nur √): die eigenen Eckpunkte des Nutzers, begradigt: [Hakenanfang?, Beginn Abstrich, Spitze, obere Ecke, Ende Überstrich] */
+export type FormulaMatch = { kind: "sqrt"; hook: boolean; anchor: P; pen: P; base: P[] } | { kind: "sigma"; hook: false; anchor: P; pen: P };
 
 /** Richtung eines Teilstücks in Grad (Bildschirm: y nach unten → positive Winkel zeigen nach unten). */
 const dirDeg = (a: P, b: P) => (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
 const inRange = (v: number, lo: number, hi: number) => v >= lo && v <= hi;
+
+/**
+ * Wurzelzeichen √ direkt an seinem Aufbau erkennen: Spitze unten → Aufstrich → obere Ecke → Überstrich, davor ein kurzer Abstrich
+ * (mit oder ohne Haken). Alle Maße beziehen sich auf die HÖHE des Zeichens. Früher hing die Toleranz an der Gesamtlänge – bei einem
+ * langen Überstrich war der kleine Abstrich dann „Zittern“, fiel weg, und aus der Wurzel wurde eine Leitung mit Knick (Γ).
+ * `strict` (automatisch beim Absetzen, ohne Halten): nur eindeutige Wurzeln mit deutlichem Überstrich.
+ */
+export const recognizeRoot = (pts: P[], strict = false): Extract<FormulaMatch, { kind: "sqrt" }> | null => {
+  const n = pts.length;
+  if (n < 5) return null;
+  const end = pts[n - 1], d = (a: P, b: P) => Math.hypot(b.x - a.x, b.y - a.y);
+  let grain = 0; // Zittern unter dieser Länge zählt nicht zum Weg (hohe Abtastrate des Stifts)
+  const way = (i: number, j: number) => { let l = 0, q = pts[i]; for (let k = i + 1; k <= j; k++) if (k === j || d(q, pts[k]) >= grain) { l += d(q, pts[k]); q = pts[k]; } return l; };
+  const away = (p: P, a: P, b: P) => { const l = d(a, b); return l ? Math.abs((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / l : d(p, a); };
+  let ib = 0; for (let i = 1; i < n; i++) if (pts[i].y > pts[ib].y) ib = i; // Spitze = tiefster Punkt
+  if (ib < 1 || ib > n - 3) return null;
+  const B = pts[ib];
+  let ic = -1, far = 0; for (let i = ib + 1; i < n - 1; i++) { const a = away(pts[i], B, end); if (a > far) { far = a; ic = i; } } // obere Ecke
+  if (ic < 0) return null;
+  const C = pts[ic], rise = B.y - C.y;
+  grain = rise * 0.07;
+  if (rise < 8 || C.y > end.y + rise * 0.45) return null;
+  // Aufstrich: steil nach oben (auch leicht nach links geneigt) und gerade
+  if (!inRange(dirDeg(B, C), -112, -28) || way(ib, ic) > d(B, C) * 1.18) return null;
+  // Überstrich: waagerecht, gerade, nach rechts
+  const over = d(C, end);
+  if (!inRange(dirDeg(C, end), -22, 22) || over < rise * (strict ? 0.8 : 0.25) || way(ic, n - 1) > over * 1.15) return null;
+  for (let i = ic; i < n; i++) if (away(pts[i], C, end) > Math.max(rise * 0.22, over * 0.05)) return null;
+  // Abstrich davor: deutlich kürzer als der Aufstrich (sonst wäre es ein r, n oder v)
+  let it = 0; for (let i = 1; i <= ib; i++) if (pts[i].y < pts[it].y) it = i;
+  const T = pts[it], down = B.y - T.y;
+  if (down < Math.max(2.5, rise * 0.08) || down > rise * (strict ? 0.72 : 0.82)) return null;
+  if (!inRange(dirDeg(T, B), 35, 125) || way(it, ib) > d(T, B) * 1.35 || T.x > B.x + rise * 0.15) return null;
+  const S = pts[0], hook = it > 0 && d(S, T) > rise * 0.06;
+  if (hook && (S.x > T.x + rise * 0.05 || d(S, T) > rise * 0.8 || way(0, it) > d(S, T) * 1.5)) return null;
+  const topY = over > rise * 3 ? C.y * 0.5 + end.y * 0.5 : C.y * 0.7 + end.y * 0.3; // waagerecht, auf mittlerer Höhe des gezeichneten Überstrichs
+  const c = { x: Math.max(C.x, B.x + rise * 0.04), y: topY }, t = { x: Math.min(T.x, B.x - rise * 0.07), y: T.y };
+  const base = [...(hook ? [{ x: Math.min(S.x, t.x - rise * 0.04), y: S.y }] : []), t, { x: B.x, y: B.y }, c, { x: end.x, y: topY }];
+  return { kind: "sqrt", hook, anchor: { x: B.x, y: B.y }, pen: { x: end.x, y: topY }, base };
+};
+
+/** √ beim Weiterziehen: die Spitze bleibt stehen, die Stifthöhe bestimmt die Höhe (Haken und Aufstrich wachsen mit), Stift-x die Länge. */
+export const rootPts = (base: P[], pen: P, minSize = 8): P[] => {
+  const n = base.length, B = base[n - 3], C = base[n - 2], rise = Math.max(1, B.y - C.y), k = Math.max(minSize, B.y - pen.y) / rise;
+  const out = base.slice(0, n - 1).map((p) => ({ x: B.x + (p.x - B.x) * k, y: B.y + (p.y - B.y) * k })), c = out[n - 2];
+  return [...out, { x: Math.max(pen.x, c.x + rise * k * 0.25), y: c.y }];
+};
 
 /**
  * Erkennt ein gezeichnetes Wurzel- oder Summenzeichen. Der Strich wird mit Douglas-Peucker auf seine Eckpunkte reduziert,
@@ -140,6 +188,8 @@ const inRange = (v: number, lo: number, hi: number) => v >= lo && v <= hi;
  */
 export const recognizeFormula = (pts: P[]): FormulaMatch | null => {
   if (pts.length < 5) return null;
+  const root = recognizeRoot(pts);
+  if (root) return root;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const p of pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
   const w = x1 - x0, h = y1 - y0, diag = Math.hypot(w, h);
@@ -157,24 +207,6 @@ export const recognizeFormula = (pts: P[]): FormulaMatch | null => {
   // winziges Endstück (Abheben/Halten) ignorieren
   if (v.length > 3 && len(v[v.length - 2], v[v.length - 1]) < diag * 0.05) v = v.slice(0, -1);
   const segs = v.slice(1).map((b, i) => ({ a: v[i], b, deg: dirDeg(v[i], b), len: len(v[i], b) }));
-
-  // √ – mit oder ohne kleinen Haken
-  const sqrt = (s: typeof segs, hook: boolean): FormulaMatch | null => {
-    const [down, up, over] = hook ? s.slice(1) : s;
-    if (!inRange(down.deg, 40, 110) || !inRange(up.deg, -88, -28) || !inRange(over.deg, -20, 20)) return null;
-    const downH = down.b.y - down.a.y, upH = up.a.y - up.b.y;
-    if (downH < diag * 0.08 || upH < downH * 1.25) return null; // der Aufstrich reicht deutlich höher hinauf als der Abstrich
-    if (over.len < upH * 0.25) return null; // erkennbarer Überstrich
-    if (Math.abs(over.a.y - y0) > h * 0.2) return null; // Überstrich liegt oben
-    if (down.b.y < y1 - h * 0.2) return null; // Spitze unten
-    if (hook) {
-      const k = s[0];
-      if (!inRange(k.deg, -85, -5) || k.len > down.len * 0.75 || k.len < down.len * 0.06) return null;
-    }
-    return { kind: "sqrt", hook, anchor: s[0].a, pen: over.b };
-  };
-  if (segs.length === 4) { const m = sqrt(segs, true); if (m) return m; }
-  if (segs.length === 3) { const m = sqrt(segs, false); if (m) return m; }
 
   // Σ
   if (segs.length === 4) {

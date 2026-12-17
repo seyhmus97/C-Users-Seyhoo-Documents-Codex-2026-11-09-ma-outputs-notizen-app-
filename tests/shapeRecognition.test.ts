@@ -192,3 +192,34 @@ test("looksLikeLetter: Tabellenstriche, die eine gerade Linie berühren, werden 
   assert.equal(looksLikeLetter(pen([[100, 2], [101, 50]]), [], 1, frame), false, "kurze Zellwand am Rahmen");
   assert.equal(looksLikeLetter(pen([[100, 30], [101, 80]]), [], 1, frame), true, "freies l bleibt Buchstabe");
 });
+
+/* ───────── Wurzel mit langem Überstrich (Bildschirmaufnahme des Nutzers vom 17.12.2026) ───────── */
+import { recognizeRoot, rootPts } from "../src/shapeRecognition.ts";
+test("recognizeRoot: sehr langer Überstrich, fast deckungsgleicher Ab- und Aufstrich", () => {
+  const real: [number, number][][] = [
+    [[147, 232], [152, 262], [151, 200], [158, 194], [230, 191], [320, 189], [457, 186]],
+    [[148, 1062], [156, 1092], [164, 1028], [172, 1021], [260, 1017], [330, 1010], [424, 1015]],
+    [[0, 30], [4, 24], [10, 60], [16, 0], [260, -8]],
+  ];
+  for (const [k, c] of real.entries()) for (const scale of [0.4, 1, 2]) for (const seed of [1, 2, 3]) {
+    const m = recognizeRoot(pen(c, { scale, seed, jitter: 0.8 * scale }), true);
+    assert.ok(m, `Aufnahme ${k}, Maßstab ${scale}, seed ${seed}`);
+    const b = m!.base, n = b.length;
+    assert.ok(b[n - 3].y > b[n - 4].y && b[n - 4].x < b[n - 3].x, "der kleine Abstrich bleibt sichtbar");
+    assert.equal(b[n - 1].y, b[n - 2].y, "Überstrich waagerecht");
+  }
+});
+test("recognizeRoot: automatisch (strict) bleiben Buchstaben, Ziffern und Leitungen unverändert", () => {
+  const cases: Record<string, [number, number][]> = {
+    r: [[0, 0], [1, 30], [2, 6], [10, 0], [18, 2]], n: [[0, 0], [1, 30], [4, 6], [14, 0], [20, 30]], v: [[0, 0], [10, 30], [20, 0], [30, 0]], y: [[0, 0], [10, 20], [20, 0], [8, 40]],
+    "Γ-Leitung": [[0, 80], [0, 0], [200, 0]], "U-Leitung": [[0, 0], [0, 60], [80, 60], [80, 0]], "5": [[20, 0], [4, 0], [2, 16], [16, 18], [14, 36], [0, 36]], u: [[0, 0], [2, 28], [18, 28], [20, 0], [22, 30]],
+    "Haken ✓": [[0, 20], [10, 35], [35, 0]], Stufe: [[0, 60], [60, 60], [60, 0], [160, 0]],
+  };
+  for (const [name, c] of Object.entries(cases)) assert.equal(recognizeRoot(pen(c), true), null, name);
+});
+test("rootPts: Spitze bleibt stehen, Höhe und Länge folgen dem Stift", () => {
+  const base = [{ x: 0, y: 30 }, { x: 5, y: 60 }, { x: 10, y: 0 }, { x: 100, y: 0 }];
+  assert.deepEqual(rootPts(base, { x: 100, y: 0 }), base);
+  const big = rootPts(base, { x: 300, y: -60 });
+  assert.deepEqual(big[1], base[1]); assert.equal(big[3].x, 300); assert.equal(big[2].y, -60); assert.equal(big[0].x, -5);
+});

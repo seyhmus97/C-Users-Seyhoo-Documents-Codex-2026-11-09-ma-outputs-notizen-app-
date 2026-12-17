@@ -2,10 +2,9 @@
 // und welche vorhandenen Elemente er überdeckt. Reine Geometrie, ohne React – dadurch testbar.
 export type P = { x: number; y: number };
 
-/** Kritzel-Löschen funktioniert mit beiden Zeichenwerkzeugen, aber nie mit Auswahl- oder Radierwerkzeugen. */
+/** Kritzel-Löschen funktioniert nur mit Stiften. Der Textmarker löscht nie: mit ihm kreist und füllt man absichtlich. */
 export function shouldAttemptScribbleErase(enabled: boolean, activeTool: string, strokeTool: string): boolean {
-  const drawing = (tool: string) => tool === "pen" || tool === "highlighter";
-  return enabled && drawing(activeTool) && drawing(strokeTool);
+  return enabled && activeTool === "pen" && strokeTool === "pen";
 }
 
 export type ScribbleInfo = { bounds: { x0: number; y0: number; x1: number; y1: number }; overdraw: number; fill: number; zigzag: boolean; reversals?: number; loops?: boolean;

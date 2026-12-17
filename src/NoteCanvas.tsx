@@ -3,7 +3,7 @@
 // npm i react react-dom pdfjs-dist | Tailwind CSS einrichten
 import { PenDiagnostic, PenPreview } from "./PenExtras";
 import { openTutorial } from "./Tutorial";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import type { RasterIn, RasterOut } from "./pdfRaster.worker";
@@ -24,9 +24,13 @@ import type { PenKind } from "./penTypes";
 import { extendCollinearLine, lineAngleDegrees, snapLineAngle, snapLineEnds, snapRadians, snapToAngle, straightLineSpan, type LineSeg } from "./lineGeometry";
 import { adjustPressure, beautifyInk, createInkFilter, filterInk, fountainTaper, inkOutline, inkWidth, pencilLook, recognizePolyline, smoothStroke, trimHoldTail, type PolylineOptions } from "./inkEngine";
 import { straightenWire, tidyCircuit, type TidyItem } from "./circuitTidy";
-import { formulaPts, looksLikeLetter, recognizeFormula, recognizeShape, stripEndHooks, type Shape } from "./shapeRecognition";
+import { formulaPts, looksLikeLetter, recognizeFormula, recognizeRoot, recognizeShape, rootPts, simplifyPoints, stripEndHooks, type Shape } from "./shapeRecognition";
 import { canMerge, cropOf, mergeBlocks, MIN_PART, partOf, splitBlocks, suggestSplit, type Crop } from "./pageSplit";
 import { haloShadow, inkHalo, type InkMode } from "./inkContrast";
+import GeoObject from "./GeoObject";
+import { drawGeo, geoBounds, guessGeo, newSolid, type GeoData, type Sketch } from "./geometry";
+import { pickPart, polyTouchesRect } from "./imageEdit";
+import { layoutFormula, pretty, readFormula, sampleOf, splitEquation, type InkSymbol, type Sample } from "./mathInk";
 import { scribbleCovers, scribbleCoversRect, scribbleInfo, shouldAttemptScribbleErase } from "./scribble";
 import { exportScale, isFormat, pageHeightUnits, takePendingFormat, type PageFormat } from "./pageFormat";
 import { useLookState } from "./look";
@@ -64,13 +68,13 @@ type Stroke = { id: string; blockId: string; tool: "pen" | "highlighter"; color:
 type PenProfile = { id: string; name: string; kind: PenKind; color: string; size: number; strength?: number }; // strength 0–100 (50 = Standard): Druckstärke, Härte bzw. Deckkraft
 type Block = { id: string; kind: "pdf" | "blank"; height: number; gap: number; docId?: string; pageNum?: number; crop?: Crop }; // crop: nur ein Ausschnitt der PDF-Seite (geteilte Seite)
 // Textfeld: y ist (wie bei Strichen) RELATIV zur Oberkante des Blocks → wandert beim Platz-Einfügen mit
-interface TextField { id: string; blockId: string; art?: true; text: string; x: number; y: number; width: number; height: number; fontSize: number; color: string; role?: "function"; functionExpression?: string; functionCurves?: CurveFlags[]; plotHidden?: boolean; plotDx?: number; plotDy?: number; plotW?: number; plotH?: number } // plot*: Funktionsfenster – Versatz und Größe in Seiteneinheiten
+interface TextField { id: string; blockId: string; art?: true; text: string; x: number; y: number; width: number; height: number; fontSize: number; color: string; role?: "function"; functionExpression?: string; functionCurves?: CurveFlags[]; functionParams?: Record<string, number>; plotHidden?: boolean; plotDx?: number; plotDy?: number; plotW?: number; plotH?: number } // plot*: Funktionsfenster – Versatz und Größe in Seiteneinheiten
 /** Eingefügtes Bild: frei verschieb-/skalierbar; x/y relativ zum Block wie Striche. Die Bilddaten liegen einmal in IndexedDB („img:“+assetId). */
 type ImageItem = { id: string; blockId: string; assetId: string; x: number; y: number; w: number; h: number; tint?: string; crop?: ImgCrop; anchor?: true; free?: true };
 /** Zuschnitt eines Bildes als Anteil des Originals (0–1) – zerstörungsfrei, „Zurücksetzen“ holt das ganze Bild zurück */
 type ImgCrop = { x: number; y: number; w: number; h: number }; // tint: Bild einfärben (z. B. kopierter PDF-Ausschnitt)
 /** Notizzettel: verschiebbar, einklappbar, eigene Farbe; x/y relativ zum Block wie Striche */
-type Sticky = { id: string; blockId: string; x: number; y: number; w: number; text: string; color: string; folded?: boolean };
+type Sticky = { id: string; blockId: string; x: number; y: number; w: number; text: string; color: string; folded?: boolean; geo?: GeoData }; // geo: Geometrie-Objekt (Körper/Figur), x/y = Mittelpunkt
 /** Audioaufnahme zur Notiz; die Tondaten liegen in IndexedDB („audio:“+id) */
 type AudioClip = { id: string; name: string; at: number; dur: number; mime: string };
 type Snap = { strokes: Stroke[]; blocks: Block[]; texts: TextField[]; images: ImageItem[]; stickies?: Sticky[] };
@@ -428,6 +432,22 @@ const cutStroke = (s: Stroke, top: number, cx: number, cy: number, r: number, st
 
 /* ───────── PDF-Rasterbilder (Web Worker) ───────── */
 const RASTER_SCALE = 2; // Rasterbreite = PAGE_W × 2 px; darüber zeichnet PdfPage zusätzlich scharf per Canvas
+/** Geometrie-Objekt auf eine Leinwand zeichnen (PDF-/Bild-Export) – dieselbe Zeichenliste wie auf dem Bildschirm */
+const paintGeo = (ctx: CanvasRenderingContext2D, g: GeoData, ox: number, oy: number) => {
+  ctx.save(); ctx.translate(ox, oy); ctx.lineCap = ctx.lineJoin = "round";
+  for (const q of drawGeo(g)) {
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+    if (q.t === "poly" || q.t === "line") {
+      ctx.beginPath(); q.p.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      if (q.t === "poly") { ctx.closePath(); if (q.fill) { ctx.globalAlpha = q.op ?? 1; ctx.fillStyle = q.fill; ctx.fill(); } }
+      else { if (q.close) ctx.closePath(); if (q.dash) ctx.setLineDash(q.dash); ctx.strokeStyle = q.color; ctx.lineWidth = q.w; ctx.stroke(); }
+    } else if (q.t === "circle") {
+      ctx.beginPath(); ctx.arc(q.c.x, q.c.y, q.r, 0, 7); if (q.fill) { ctx.globalAlpha = q.r > 5 ? 0.45 : 1; ctx.fillStyle = q.fill; ctx.fill(); ctx.globalAlpha = 1; }
+      if (q.dash) ctx.setLineDash(q.dash); ctx.strokeStyle = q.color; ctx.lineWidth = q.w; ctx.stroke();
+    } else { ctx.font = `700 ${q.size}px Inter, system-ui, sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "alphabetic"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 3; ctx.strokeText(q.s, q.at.x, q.at.y); ctx.fillStyle = q.color; ctx.fillText(q.s, q.at.x, q.at.y); }
+  }
+  ctx.restore();
+};
 export const rasterKey = (docId: string, pageNum: number) => `pgimg:${docId}:${pageNum}`;
 
 /** Rendert alle Seiten im Worker zu JPEGs und übergibt sie nacheinander an onPage. true = vollständig fertig.
@@ -869,6 +889,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const textFields = useRef<TextField[]>([]);
   const imagesRef = useRef<ImageItem[]>([]);
   const stickiesRef = useRef<Sticky[]>([]);
+  const [activeGeo, setActiveGeo] = useState<string | null>(null); // Geometrie-Objekt, das gerade bearbeitet wird
   const [audioClips, setAudioClips] = useState<AudioClip[]>([]);
   const audioRef = useRef<AudioClip[]>([]); audioRef.current = audioClips;
   const [selImg, setSelImg] = useState<string | null>(null); // ausgewähltes Bild (nur mit dem Lasso)
@@ -953,7 +974,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const ringRect = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);               // Radierkreis zeigen, auch wenn das Stift-Werkzeug gewählt ist
   const eraseLast = useRef<{ x: number; y: number } | null>(null);  // letzte Radierposition (schnelle Bewegungen lückenlos radieren)
   const holdAnchor = useRef<{ x: number; y: number } | null>(null); // Bildschirmposition, an der der Stift gerade ruht
-  const snapInfo = useRef<{ line: boolean; x: number; y: number; base?: Pt[]; cx?: number; cy?: number; d0?: number; scale?: number; formula?: { kind: "sqrt" | "sigma"; hook: boolean; ax: number; ay: number } } | null>(null); // Form wurde durch Halten geglättet; base/cx/cy/d0: Größe per Stiftabstand zur Formmitte
+  const snapInfo = useRef<{ line: boolean; x: number; y: number; base?: Pt[]; cx?: number; cy?: number; d0?: number; scale?: number; formula?: { kind: "sqrt" | "sigma"; hook: boolean; ax: number; ay: number; root?: { x: number; y: number }[] } } | null>(null); // Form wurde durch Halten geglättet; base/cx/cy/d0: Größe per Stiftabstand zur Formmitte
   const endDrag = useRef<{ id: string; which: 0 | 1; orig: Stroke; fixed: { x: number; y: number }; snapped: boolean } | null>(null);
   const [angleSnap, setAngleSnap] = useState(() => { try { return localStorage.getItem("notizraum-angle-snap") === "true"; } catch { return false; } });
   const angleSnapRef = useRef(angleSnap); angleSnapRef.current = angleSnap;
@@ -1041,7 +1062,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const rows = functionRows.map((r) => ({ ...r, expr: r.expr.trim() })).filter((r) => r.expr);
     if (!rows.length) { flash("Bitte mindestens eine Funktion eingeben."); return; }
     for (const [k, r] of rows.entries()) {
-      try { parseMathExpression(r.expr); }
+      try { parseMathExpression(r.expr, true); }
       catch (error) { flash(`${FUNCTION_NAMES[k]}(x): ` + (error instanceof Error ? error.message : "Diese Funktion kann ich noch nicht lesen.")); return; }
     }
     const expression = rows[0].expr;
@@ -1055,11 +1076,34 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const beforeFunction = snap();
     textFields.current = [...textFields.current, field];
     pushHist(beforeFunction); bump(); schedule(); markDirty();
-    setFunctionDialog(false); setFunctionAnchor(null); setTool("text"); flash("Funktion und interaktiver Graph eingefügt");
+    learnInk(); setInkRows([]);
+    setFunctionDialog(false); setFunctionAnchor(null); sel.current = new Set(); flash("Graph eingefügt · Regler ziehen, Kurve mit ✥ verschieben");
+  };
+  /** Gelesene Handschrift je Kurve: Zeichen mit Alternativen; Korrekturen merkt sich das Gerät als eigene Schreibweise. */
+  const [inkRows, setInkRows] = useState<{ symbols: InkSymbol[]; fixed: Set<number> }[]>([]);
+  const mathSamples = (): Sample[] => { try { const v = JSON.parse(localStorage.getItem("xnts-math-samples") ?? "[]"); return Array.isArray(v) ? v : []; } catch { return []; } };
+  const readInk = (selected: Stroke[]) => {
+    const list = selected.filter((q) => !q.tape).map((q) => absPts(q).map((v) => ({ x: v.x, y: v.y }))), box = (p: { x: number; y: number }[]) => ({ p, y0: Math.min(...p.map((v) => v.y)), y1: Math.max(...p.map((v) => v.y)) });
+    const order = list.map(box).sort((a, b) => a.y0 - b.y0), hs = order.map((q) => q.y1 - q.y0).sort((a, b) => a - b), unit = hs[Math.floor(hs.length * 0.7)] || 20, lines: { y1: number; items: Set<{ x: number; y: number }[]> }[] = [];
+    for (const q of order) { const l = lines[lines.length - 1]; if (l && q.y0 < l.y1 + unit * 0.75) { l.items.add(q.p); l.y1 = Math.max(l.y1, q.y1); } else lines.push({ y1: q.y1, items: new Set([q.p]) }); } // untereinander geschriebene Formeln = mehrere Kurven
+    return lines.slice(0, FUNCTION_NAMES.length).map((l) => readFormula(list.filter((p) => l.items.has(p)), mathSamples()));
+  };
+  const fixSymbol = (row: number, k: number, label: string) => {
+    const next = inkRows.map((q, i) => (i === row ? { symbols: q.symbols.map((x, j) => (j === k ? { ...x, label } : x)), fixed: new Set([...q.fixed, k]) } : q));
+    setInkRows(next); setFunctionRows((rs) => rs.map((x, i) => (i === row ? { ...x, expr: pretty(splitEquation(layoutFormula(next[row].symbols)).expr) } : x)));
+  };
+  const learnInk = () => {
+    const add = inkRows.flatMap((q) => [...q.fixed].map((k) => sampleOf(q.symbols[k].label, q.symbols[k].strokes)));
+    if (!add.length) return;
+    const count = new Map<string, number>(), all = [...add, ...mathSamples()].filter((q) => { const n = (count.get(q.label) ?? 0) + 1; count.set(q.label, n); return n <= 4; }).slice(0, 90);
+    try { localStorage.setItem("xnts-math-samples", JSON.stringify(all)); } catch { /* Speicher voll: nur nicht gemerkt */ }
   };
   const openFunctionForSelection = () => {
     const selected = strokes.current.filter((s) => sel.current.has(s.id) && s.tool === "pen");
+    setInkRows([]);
     if (selected.length) {
+      const read = readInk(selected).filter((q) => q.expr);
+      if (read.length) { setInkRows(read.map((q) => ({ symbols: q.symbols, fixed: new Set<number>() }))); setFunctionRows(read.map((q) => ({ expr: q.expr, d: false, i: false }))); }
       let x0 = Infinity, y1 = -Infinity;
       for (const s of selected) {
         const top = topsRef.current[s.blockId] ?? 0;
@@ -1202,10 +1246,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       // Formelzeichen zuerst (√ vor Σ): perfekte Form, danach skaliert sie vom Anker aus mit dem Stift
       const formula = recognizeFormula(steady.pts);
       if (formula) {
-        const pts = formulaPts(formula.kind, formula.hook, formula.anchor, formula.pen, 8 / zoomRef.current).map((q) => ({ x: q.x, y: q.y, p: 0.5 }));
+        const pts = (formula.kind === "sqrt" ? formula.base : formulaPts(formula.kind, formula.hook, formula.anchor, formula.pen, 8 / zoomRef.current)).map((q) => ({ x: q.x, y: q.y, p: 0.5 }));
         rawBeforeSmartSnap.current = current; cur.current = { ...current, pts, raw: true };
         const anchor = holdAnchor.current ?? { x: 0, y: 0 };
-        snapInfo.current = { line: false, x: anchor.x, y: anchor.y, formula: { kind: formula.kind, hook: formula.hook, ax: formula.anchor.x, ay: formula.anchor.y } };
+        snapInfo.current = { line: false, x: anchor.x, y: anchor.y, formula: { kind: formula.kind, hook: formula.hook, ax: formula.anchor.x, ay: formula.anchor.y, ...(formula.kind === "sqrt" ? { root: formula.base } : {}) } };
         snapPulseUntil.current = performance.now() + 380; window.setTimeout(schedule, 400); // kurzes Aufleuchten beim Einrasten
         flash(formula.kind === "sqrt" ? "√ erkannt · weiterziehen: nach rechts = längerer Überstrich, nach oben/unten = Höhe" : "Σ erkannt · weiterziehen ändert Breite und Höhe");
         schedule(); return;
@@ -1466,7 +1510,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     }
     if (dash.length) ctx.setLineDash(dash);
     // hlAlpha = 1: Zeichnen in die eigene Marker-Ebene (Deckkraft + Mischmodus kommen dort von der Ebene, nicht je Strich)
-    if (hl) { ctx.globalAlpha = (hlAlpha ?? HL_OPACITY_LIGHT) * clamp(0.4 + 0.6 * stF, 0.2, 1.6); ctx.lineWidth = s.size * 5; ctx.lineCap = "butt"; }
+    if (hl) { ctx.globalAlpha = (hlAlpha ?? HL_OPACITY_LIGHT) * clamp(0.4 + 0.6 * stF, 0.2, 1.6); ctx.lineWidth = s.size * 5; }
     const centerline = () => { // sichtbare Mittellinie als EIN Pfad (identisch zur Radierer-Geometrie curveAt)
       ctx.beginPath(); ctx.moveTo(P[0].x + ox, top + P[0].y);
       if (shaped) { for (let i = 1; i < n; i++) ctx.lineTo(P[i].x + ox, top + P[i].y); }
@@ -1491,25 +1535,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       else { centerline(); ctx.stroke(); }
     } else if (n === 1) {
       // Punkt (i-Punkt, Komma, Dezimalpunkt): nie dünner als ein normaler Strich, auch bei leichtem Antippen
-      ctx.beginPath(); ctx.arc(P[0].x + ox, top + P[0].y, (hl ? s.size * 2.5 : Math.max(widthAt(0, 0, 0), s.size * 0.9)) / 2, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.arc(P[0].x + ox, top + P[0].y, (hl ? s.size * 5 : Math.max(widthAt(0, 0, 0), s.size * 0.9)) / 2, 0, 7); ctx.fill();
     } else if (hl) { // Textmarker: ein einziger Pfad, Kurve durch die Mittelpunkte (Kontrollpunkt = Messpunkt)
-      // Beim Aufsetzen und Abheben zittert der Stift oft ein paar Pixel zurück. Bei der breiten Markerlinie erzeugte
-      // diese Richtungsumkehr mit runder Verbindung eine sichtbare Halbkugel am Anfang. Deshalb die Punkte in einer
-      // kleinen Ruhezone um Start und Ende überspringen: Der Strich beginnt flach und in der echten Zugrichtung.
-      const dz0 = s.size * 2.5, sdx = P[n - 1].x - P[0].x, sdy = P[n - 1].y - P[0].y;
-      if (shaped || (n < 6 && sdx * sdx + sdy * sdy < dz0 * dz0)) { centerline(); ctx.stroke(); }
-      else {
-        const dz = s.size * 2.5, dz2 = dz * dz;
-        const far = (i: number, j: number) => { const dx = P[i].x - P[j].x, dy = P[i].y - P[j].y; return dx * dx + dy * dy >= dz2; };
-        let a = 1; while (a < n - 1 && !far(a, 0)) a++;
-        let b = n - 2; while (b >= a && !far(b, n - 1)) b--;
-        ctx.beginPath(); ctx.moveTo(P[0].x + ox, top + P[0].y);
-        for (let i = a; i <= b; i++) {
-          const nx = i < b ? P[i + 1].x : P[n - 1].x, ny = i < b ? P[i + 1].y : P[n - 1].y;
-          ctx.quadraticCurveTo(P[i].x + ox, top + P[i].y, (P[i].x + nx) / 2 + ox, top + (P[i].y + ny) / 2);
-        }
-        ctx.lineTo(P[n - 1].x + ox, top + P[n - 1].y); ctx.stroke();
-      }
+      // Runde Enden und runde Verbindungen: gleichmäßiges Band, Antippen ergibt einen runden Punkt in voller Breite,
+      // Kreisen füllt sauber. Kleines Zittern beim Aufsetzen verschwindet von selbst im runden Ende.
+      centerline(); ctx.stroke();
     } else if (dash.length) { // gestrichelt/gepunktet: ein Pfad mit gleichmäßiger Breite, damit das Muster ruhig bleibt
       ctx.lineWidth = inkWidth(kind, s.size, 0.5, 0, 0, true);
       centerline(); ctx.stroke();
@@ -1889,9 +1919,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       const t = topsRef.current[im.blockId] ?? 0, cs = [{ x: im.x, y: t + im.y }, { x: im.x + im.w, y: t + im.y }, { x: im.x + im.w, y: t + im.y + im.h }, { x: im.x, y: t + im.y + im.h }];
       return inPoly({ x: im.x + im.w / 2, y: t + im.y + im.h / 2 }, poly) || cs.filter((c) => inPoly(c, poly)).length >= 3;
     }).map((im) => im.id);
-    if (!hitS.length && !hitT.length && hitI.length) { // nur Bild(er) umfahren: das oberste Bild mit eigenen Eckgriffen auswählen
-      sel.current = new Set(); setSelImg(hitI[hitI.length - 1]);
-      if (hitI.length > 1) flash("Mehrere Bilder umfahren · das oberste ist ausgewählt");
+    if (!hitS.length && !hitT.length && hitI.length === 1) { // genau ein Bild umfahren: mit eigenen Eckgriffen auswählen
+      sel.current = new Set(); setSelImg(hitI[0]);
     } else sel.current = new Set([...hitS, ...hitT, ...hitI]);
   };
   const isAnchoredId = (id: string) => !!(strokes.current.find((x) => x.id === id)?.anchor || imagesRef.current.find((x) => x.id === id)?.anchor);
@@ -1991,8 +2020,22 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   };
   /** Funktionsfenster am Kopf verschieben („move“) oder an der Ecke unten rechts vergrößern („resize“) – in Seiteneinheiten, also mit dem Zoom skaliert. */
   const plotDefaultW = (tf: TextField) => Math.min(460, Math.max(300, PAGE_W - tf.x - 18));
+  /** Element nur per CSS mitziehen (kein Neuaufbau der Notiz je Bewegung – sonst ruckelte das Fenster bei langen PDFs) und am Ende melden. */
+  const dragElement = (e: React.PointerEvent, el: HTMLElement, done: (dx: number, dy: number) => void) => {
+    // capture = true: die Fenster halten ihre Zeigerereignisse fest (stopPropagation). Ohne „capture“ kam die Bewegung hier nur an,
+    // wenn der Stift das Fenster gerade verlassen hatte – es sprang oder blieb hängen.
+    const x0 = e.clientX, y0 = e.clientY, id = e.pointerId; let dx = 0, dy = 0, did = false;
+    const mv = (ev: PointerEvent) => { if (ev.pointerId !== id) return; dx = ev.clientX - x0; dy = ev.clientY - y0; if (!did && Math.hypot(dx, dy) < 4) return; did = true; el.style.translate = `${dx}px ${dy}px`; };
+    const up = (ev: PointerEvent) => { if (ev.pointerId !== id) return; window.removeEventListener("pointermove", mv, true); window.removeEventListener("pointerup", up, true); window.removeEventListener("pointercancel", up, true); if (did) done(dx / zoomRef.current, dy / zoomRef.current); el.style.translate = ""; };
+    window.addEventListener("pointermove", mv, true); window.addEventListener("pointerup", up, true); window.addEventListener("pointercancel", up, true);
+  };
   const startPlotDrag = (e: React.PointerEvent, tf: TextField, mode: "move" | "resize") => {
     e.stopPropagation(); e.preventDefault();
+    const win = (e.currentTarget as Element).closest<HTMLElement>(".xnts-plot-win");
+    if (mode === "move" && win) {
+      dragElement(e, win, (dx, dy) => { const s0 = snap(); flushSync(() => editText(tf.id, { plotDx: (tf.plotDx ?? 0) + dx, plotDy: (tf.plotDy ?? 0) + dy })); pushHist(s0); });
+      return;
+    }
     const s0 = snap(), x0 = e.clientX, y0 = e.clientY, base = { dx: tf.plotDx ?? 0, dy: tf.plotDy ?? 0, w: tf.plotW ?? plotDefaultW(tf), h: tf.plotH ?? 230 };
     let did = false;
     const mv = (ev: PointerEvent) => {
@@ -2003,17 +2046,17 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       bump();
     };
     const up = () => {
-      window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up);
+      window.removeEventListener("pointermove", mv, true); window.removeEventListener("pointerup", up, true); window.removeEventListener("pointercancel", up, true);
       if (did) { pushHist(s0); markDirty(); bump(); }
     };
-    window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+    window.addEventListener("pointermove", mv, true); window.addEventListener("pointerup", up, true); window.addEventListener("pointercancel", up, true);
   };
   /** Formel einer Kurve im Funktionsfenster ändern: die passende Zeile „f(x) = …“ des Textfelds ersetzen. */
   const editCurve = (tf: TextField, index: number, expression: string) => {
-    try { parseMathExpression(expression); } catch (err) { flash((err instanceof Error ? err.message : "Diese Funktion kann ich noch nicht lesen.")); return; }
+    try { parseMathExpression(expression, true); } catch (err) { flash((err instanceof Error ? err.message : "Diese Funktion kann ich noch nicht lesen.")); return; }
     let k = -1;
     const lines = tf.text.split("\n").map((line) => {
-      const m = line.match(/^(\s*[a-zA-Z]\s*\(\s*x\s*\)\s*=\s*)(.+)$/);
+      const m = line.match(/^(\s*(?:[a-zA-Z]\s*\(\s*x\s*\)|y)\s*=\s*)(.+)$/);
       if (!m) return line;
       k++;
       return k === index ? m[1] + expression : line;
@@ -2446,6 +2489,43 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     pushHist(s0); bump(); schedule();
     flash("Platz eingefügt · Rückgängig mit Strg+Z");
   };
+  /* ───── Geometrie-Objekte: liegen als Sonderform der Zettel in der Notiz (Speichern, Rückgängig, Seiten verschieben laufen mit) ───── */
+  const addGeo = (data: GeoData, at: { x: number; y: number }, s0 = snap()) => {
+    const b = blockAt(at.y), id = uid();
+    stickiesRef.current = [...stickiesRef.current, { id, blockId: b.id, x: at.x, y: at.y - (topsRef.current[b.id] ?? 0), w: 190, text: "Geometrie", color: "#ffffff", geo: data }];
+    growTail(at.y + 200); pushHist(s0); bump(); schedule(); setActiveGeo(id);
+  };
+  const insertGeo = () => {
+    const sc = scRef.current; if (!sc) return;
+    const q = sc.getBoundingClientRect(), v = toDoc(q.left + q.width / 2, q.top + q.height * 0.32);
+    addGeo(newSolid("quader"), { x: clamp(v.x, 110, PAGE_W - 110), y: v.y });
+    flash("Ziehen = drehen · zwei Finger = Größe · Fläche antippen = färben");
+  };
+  const startGeoMove = (e: React.PointerEvent, n: Sticky) => {
+    const el = (e.currentTarget as Element).closest<HTMLElement>(".xnts-geo"); if (!el) return;
+    dragElement(e, el, (dx, dy) => { const s0 = snap(), abs = (topsRef.current[n.blockId] ?? 0) + n.y + dy, b = blockAt(abs); flushSync(() => editSticky(n.id, { x: clamp(n.x + dx, 0, PAGE_W), y: abs - (topsRef.current[b.id] ?? 0), blockId: b.id })); pushHist(s0); });
+  };
+  /** Skizze (Lasso-Auswahl) deuten: Dreieck/Viereck → Figur, Kreis → Kugel, Schrägbild → Körper. Ersetzt die Skizze, Rückgängig holt sie zurück. */
+  const geoFromSelection = () => {
+    const chosen = strokes.current.filter((q) => sel.current.has(q.id) && q.tool === "pen" && !q.tape && !q.anchor && q.pts.length > 1);
+    const parts: Sketch[] = chosen.map((q) => {
+      const pts = absPts(q), bx = { x0: Math.min(...pts.map((v) => v.x)), y0: Math.min(...pts.map((v) => v.y)), x1: Math.max(...pts.map((v) => v.x)), y1: Math.max(...pts.map((v) => v.y)) }, d = Math.hypot(bx.x1 - bx.x0, bx.y1 - bx.y0);
+      const closed = pts.length > 3 && Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) < Math.max(10, d * 0.2), kind = recognizeShape(pts);
+      let corners = simplifyPoints(pts, Math.max(3, d * 0.07)).map((v) => ({ x: v.x, y: v.y }));
+      if (closed && corners.length > 3) { // Anfang = Ende; liegt der Start mitten auf einer Seite, zählt er nicht als Ecke
+        corners = corners.slice(0, -1);
+        const off = (i: number) => { const a = corners[(i - 1 + corners.length) % corners.length], c = corners[(i + 1) % corners.length], v = corners[i], l = Math.hypot(c.x - a.x, c.y - a.y) || 1; return Math.abs((c.x - a.x) * (v.y - a.y) - (c.y - a.y) * (v.x - a.x)) / l; };
+        if (corners.length > 3 && off(0) < d * 0.07) corners.shift();
+      }
+      return { closed, round: closed && pts.length >= 8 && (kind === "ellipse" || kind === "circle" || (!kind && corners.length > 6)), corners, box: bx };
+    });
+    const g = guessGeo(parts);
+    if (!g) { flash("Keine Form erkannt – die ganze Skizze umfahren (Dreieck, Kreis, Würfel, Pyramide, Zylinder …)"); return; }
+    const s0 = snap(), ids = new Set(chosen.map((q) => q.id));
+    strokes.current = strokes.current.filter((q) => !ids.has(q.id)); sel.current = new Set(); lastLasso.current = null;
+    addGeo(g.data, g.center, s0);
+    flash(g.data.kind === "figur" ? "Figur erkannt · Ecken ziehen ändert die Winkel" : "Körper erkannt · ziehen = drehen, „Aufklappen“ zeigt das Netz · andere Art im Feld wählen");
+  };
   const stickyFocus = useRef<string | null>(null);
   const stickyBefore = useRef<Snap | null>(null);
   const editSticky = (id: string, patch: Partial<Sticky>, hist = false) => {
@@ -2644,7 +2724,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           if (si.formula) { // √ / Σ: Anker bleibt fest, der Stift bestimmt Breite und Höhe
             if (far > HOLD_RADIUS) {
               const c = cur.current, top = topsRef.current[c.blockId] ?? 0, f = si.formula;
-              const pts = formulaPts(f.kind, f.hook, { x: f.ax, y: f.ay }, { x: d.x, y: d.y - top }, 8 / zoomRef.current).map((q) => ({ x: q.x, y: q.y, p: 0.5 }));
+              const pts = (f.root ? rootPts(f.root, { x: d.x, y: d.y - top }, 8 / zoomRef.current) : formulaPts(f.kind, f.hook, { x: f.ax, y: f.ay }, { x: d.x, y: d.y - top }, 8 / zoomRef.current)).map((q) => ({ x: q.x, y: q.y, p: 0.5 }));
               cur.current = { ...c, pts };
               growTail(top + Math.max(...pts.map((q) => q.y)));
             }
@@ -2746,6 +2826,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       }
       const wasHoldLine = !!snapInfo.current?.line;
       snapInfo.current = null;
+      if (stroke.tool === "highlighter" && !stroke.raw && stroke.pts.length > 1) { // nur angetippt: ein runder Punkt statt eines winzigen Strichs
+        const q = bbox(stroke); if (Math.hypot(q.x1 - q.x0, q.y1 - q.y0) < 1.5 / zoomRef.current) stroke = { ...stroke, pts: [stroke.pts[0]] };
+      }
       const finalStroke = !stroke.raw && hasArrow(stroke.lineStyle) && stroke.pts.length > 1
         ? { ...stroke, pts: shapePts("arrow", stroke.pts[0], stroke.pts[stroke.pts.length - 1], stroke.size), raw: true }
         : stroke;
@@ -2781,8 +2864,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       if (autoStraighten && smartShapesEnabled && finalStroke.tool === "pen" && !finalStroke.raw && finalStroke.pts.length > 2) {
         const z = zoomRef.current, P = finalStroke.pts;
         const writing = () => strokes.current.filter((o) => o.blockId === finalStroke.blockId && o.id !== finalStroke.id && o.tool === "pen" && !o.raw && !o.tape).map(bbox);
-        if (straightLineSpan(P, 45 / z) && !looksLikeLetter(P, writing(), 1 / z, straightLinesIn(finalStroke.blockId, finalStroke.id))) auto = { ...finalStroke, pts: shapePts("line", P[0], P[P.length - 1]).map((q, i) => ({ ...q, p: i ? P[P.length - 1].p : P[0].p })), raw: true, auto: true };
-        else if (!straightLineSpan(P, 45 / z)) {
+        const root = recognizeRoot(rawPts as Pt[], true); // √ zuerst: sonst würde aus der Wurzel eine Leitung mit Knick
+        if (root) auto = { ...finalStroke, pts: root.base.map((q) => ({ ...q, p: 0.5 })), raw: true };
+        else if (straightLineSpan(P, 45 / z) && !looksLikeLetter(P, writing(), 1 / z, straightLinesIn(finalStroke.blockId, finalStroke.id))) auto = { ...finalStroke, pts: shapePts("line", P[0], P[P.length - 1]).map((q, i) => ({ ...q, p: i ? P[P.length - 1].p : P[0].p })), raw: true, auto: true };
+        else if (!straightLineSpan(P, 45 / z) && !recognizeRoot(rawPts as Pt[])) {
           let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
           for (const q of P) { x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
           // Leitung mit Knicken – automatisch nur bei klarem Schaltbild-Charakter: höchstens 4 lange, waagerechte/senkrechte Stücke.
@@ -2795,7 +2880,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         strokes.current = [...strokes.current, finalStroke];
         pushHist(before.current); before.current = snap(); // 1. Rückgängig = zurück zum Freihandstrich
         strokes.current = strokes.current.filter((x) => x.id !== finalStroke.id);
-        flash(auto.pts.length === 2 ? "Linie begradigt · Strg+Z stellt den Freihandstrich wieder her" : "Leitung begradigt · Strg+Z stellt den Freihandstrich wieder her");
+        flash(recognizeRoot(auto.pts) ? "√ erkannt · Strg+Z stellt den Freihandstrich wieder her" : auto.pts.length === 2 ? "Linie begradigt · Strg+Z stellt den Freihandstrich wieder her" : "Leitung begradigt · Strg+Z stellt den Freihandstrich wieder her");
       }
       // Gerade Linie (automatisch oder per Halten): Winkel nahe 0°/45°/90° exakt, Enden an Tabellen-/Rahmenlinien einrasten
       let placed = auto ?? finalStroke;
@@ -2823,9 +2908,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       const p = lasso.current[0], r = 10 / zoomRef.current;
       const hit = [...strokes.current].reverse().find((s) => strokeHit(s, topsRef.current[s.blockId] ?? 0, p.x, p.y, r, 1.5));
       sel.current = hit ? new Set([hit.id]) : new Set();
-      if (!hit) { // verankertes Bild antippen (es nimmt selbst keine Stiftereignisse an, damit das Lasso darüber funktioniert)
-        const ai = [...imagesRef.current].reverse().find((im) => im.anchor && p.x >= im.x && p.x <= im.x + im.w && p.y >= (topsRef.current[im.blockId] ?? 0) + im.y && p.y <= (topsRef.current[im.blockId] ?? 0) + im.y + im.h);
-        if (ai) { setSelImg(ai.id); flash("Verankertes Bild · „Anker lösen“ zum Verschieben oder Skalieren"); }
+      if (!hit) { // Bild antippen = auswählen; Ziehen darüber zeichnet dagegen eine Lasso-Schleife (Teil im Bild umfahren)
+        const ai = [...imagesRef.current].reverse().find((im) => p.x >= im.x && p.x <= im.x + im.w && p.y >= (topsRef.current[im.blockId] ?? 0) + im.y && p.y <= (topsRef.current[im.blockId] ?? 0) + im.y + im.h);
+        if (ai) { setSelImg(ai.id); flash(ai.anchor ? "Verankertes Bild · „Anker lösen“ zum Verschieben oder Skalieren" : "Bild ausgewählt · jetzt ziehen = verschieben, Ecken = Größe"); }
       }
       lastLasso.current = null;
       pasteAt.current = hit ? null : { x: p.x, y: p.y, t: Date.now() }; // freie Stelle: „Einfügen“ setzt hier ein
@@ -3361,11 +3446,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     }
     pushHist(s0); bump(); schedule();
   };
+  /** Safari ließ nach dem Löschen Reste der Knöpfe stehen, die über den Bildrand hinausragen: die ganze Ebene einmal neu malen lassen. */
+  const repaintLayer = () => requestAnimationFrame(() => { const el = zoomLayerRef.current; if (!el || liveView.current) return; el.style.opacity = "0.999"; requestAnimationFrame(() => { el.style.opacity = ""; }); });
   const deleteImage = (id: string) => {
     if (!imagesRef.current.some((im) => im.id === id)) return;
     const s0 = snap();
     imagesRef.current = imagesRef.current.filter((im) => im.id !== id);
-    setSelImg(null); pushHist(s0); bump();
+    setSelImg(null); pushHist(s0); bump(); repaintLayer();
     flash("Bild entfernt · Rückgängig mit Strg+Z");
   };
   /** Bild mit dem Lasso verschieben („move“) oder an der Ecke proportional skalieren („resize“). */
@@ -3605,7 +3692,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     for (const s of strokes.current) if (s.blockId === lastId) end = Math.max(end, bbox(s).y1 + 20);
     for (const t of textFields.current) if (t.blockId === lastId) end = Math.max(end, t.y + t.height + 20);
     for (const im of imagesRef.current) if (im.blockId === lastId) end = Math.max(end, im.y + im.h);
-    for (const n of stickiesRef.current) if (n.blockId === lastId) end = Math.max(end, n.y + 140);
+    for (const n of stickiesRef.current) if (n.blockId === lastId) end = Math.max(end, n.y + (n.geo ? geoBounds(drawGeo(n.geo)).y1 + 20 : 140));
     const paper = (b: Block, y0: number, len: number) => { for (let y = 0; y < len - 1; y += EXPORT_TH) out.push({ y0: y0 + y, h: EXPORT_TH, contentH: Math.min(EXPORT_TH, len - y), block: b, pdf: false }); };
     for (const b of bs) {
       const t = topsRef.current[b.id] ?? 0;
@@ -3732,7 +3819,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         }
         ctx.restore();
       });
-      for (const n of stickiesRef.current) { // Notizzettel: Fläche mit Rand, Text wie auf dem Zettel
+      for (const n of stickiesRef.current) if (n.geo) paintGeo(ctx, n.geo, n.x, (topsRef.current[n.blockId] ?? 0) + n.y);
+      for (const n of stickiesRef.current) { if (n.geo) continue; // Notizzettel: Fläche mit Rand, Text wie auf dem Zettel
         const t = (topsRef.current[n.blockId] ?? 0) + n.y, lines = n.folded ? [n.text.split("\n")[0] ?? ""] : n.text.split("\n"), h = 30 + (n.folded ? 0 : Math.max(60, lines.length * 26));
         if (t + h < y0 || t > y0 + TH) continue;
         ctx.fillStyle = n.color; ctx.fillRect(n.x, t, n.w, h); ctx.strokeStyle = "#191620"; ctx.lineWidth = 1.5; ctx.strokeRect(n.x, t, n.w, h);
@@ -3843,7 +3931,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     strokes.current = strokes.current.filter((x) => !gone.has(x.id));
     textFields.current = textFields.current.filter((t) => !gone.has(t.id));
     imagesRef.current = imagesRef.current.filter((im) => !gone.has(im.id));
-    sel.current = new Set(); pushHist(b0); bump(); schedule();
+    sel.current = new Set(); pushHist(b0); bump(); schedule(); repaintLayer();
     if (kept.length) flash("Gelöscht · Verankertes bleibt erhalten");
   };
   /** Lasso-Schleife zum Rechteck glätten: die umschließende Box wird zur neuen Auswahlform (nimmt alles darin mit) */
@@ -3884,6 +3972,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const b0 = snap();
     strokes.current = strokes.current.map((x) => (sel.current.has(x.id) && !x.tape ? { ...x, color: c } : x));
     textFields.current = textFields.current.map((t) => (sel.current.has(t.id) ? { ...t, color: c } : t));
+    imagesRef.current = imagesRef.current.map((im) => (sel.current.has(im.id) ? { ...im, tint: c } : im));
     pushHist(b0); bump(); schedule();
   };
   const selFillable = () => strokes.current.filter((x) => sel.current.has(x.id) && isClosedStroke(x));
@@ -3956,14 +4045,72 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       setImgUrls((u) => ({ ...u, [assetId]: URL.createObjectURL(blob) }));
       // ausgewählte Striche/Texte gehören mit dazu (copySel leert vorher die Bilder der Zwischenablage);
       // ohne Auswahl darf nichts Altes aus der Zwischenablage mitkommen
-      if (sel.current.size) copySel(); else { sharedClip.strokes = []; sharedClip.texts = []; }
+      if (sel.current.size || selImg) copySel(); else { sharedClip.strokes = []; sharedClip.texts = []; sharedClip.images = []; }
       sharedClip.noteId = noteId;
-      sharedClip.images = [{ assetId, x: x0, y: y0, w, h }];
+      sharedClip.images = [{ assetId, x: x0, y: y0, w, h }, ...sharedClip.images]; // Bilder auf der Seite, die mit umfahren wurden, liegen obenauf
       persistClip(); setClipCount(clipSize());
       flash("PDF-Ausschnitt kopiert · an anderer Stelle „Einfügen“ tippen");
     } catch (err) {
       flash(isQuotaError(err) ? "Der Gerätespeicher ist voll – Ausschnitt nicht kopiert" : "Ausschnitt konnte nicht kopiert werden");
     } finally { setSaved(""); out.width = out.height = 0; }
+  };
+  /** Bilder, in denen die letzte Lasso-Schleife nur einen TEIL umfährt (einzelner Buchstabe, Pfeil …) */
+  const partTargets = (): ImageItem[] => {
+    const poly = lastLasso.current;
+    if (!poly || poly.length < 3 || selImg || imagesRef.current.some((im) => sel.current.has(im.id))) return [];
+    return imagesRef.current.filter((im) => { const t = (topsRef.current[im.blockId] ?? 0) + im.y; return polyTouchesRect(poly, { x0: im.x, y0: t, x1: im.x + im.w, y1: t + im.h }); });
+  };
+  const partBusy = useRef(false);
+  /** Umfahrenen Teil im Bild löschen, als eigenes Stück herauslösen oder kopieren. Das Original bleibt als eigene Datei für „Rückgängig“ erhalten. */
+  const editImagePart = async (mode: "delete" | "lift" | "copy") => {
+    const poly = lastLasso.current, targets = partTargets();
+    if (!poly || !targets.length || partBusy.current) return;
+    partBusy.current = true; setSaved("Bild wird bearbeitet …");
+    const s0 = snap(), urls: Record<string, string> = {}, changed = new Map<string, string>(), pieces: ImageItem[] = [];
+    try {
+      for (const im of targets) {
+        const blob = await kvGet<Blob>("img:" + im.assetId);
+        if (!(blob instanceof Blob)) continue;
+        const bmp = await createImageBitmap(blob), k = maxCanvasScale(bmp.width, bmp.height, 1), W = Math.max(1, Math.round(bmp.width * k)), H = Math.max(1, Math.round(bmp.height * k));
+        const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+        const ctx = cv.getContext("2d", { willReadFrequently: true })!; ctx.drawImage(bmp, 0, 0, W, H); bmp.close();
+        const fb = fullBox(im), top = topsRef.current[im.blockId] ?? 0, c = im.crop ?? FULL_CROP, data = ctx.getImageData(0, 0, W, H), px = data.data;
+        const part = pickPart(px, W, H, poly.map((q) => ({ x: clamp((q.x - fb.x) / fb.w, c.x, c.x + c.w) * W, y: clamp((q.y - top - fb.y) / fb.h, c.y, c.y + c.h) * H })));
+        if (part) {
+          const pw = part.x1 - part.x0 + 1, ph = part.y1 - part.y0 + 1;
+          if (mode !== "delete") {
+            const pc = document.createElement("canvas"); pc.width = pw; pc.height = ph;
+            const pd = new ImageData(pw, ph); // nur die Pixel des Teils, Rest durchsichtig
+            for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) { const i = (part.y0 + y) * W + part.x0 + x; if (part.mask[i]) pd.data.set(px.subarray(i * 4, i * 4 + 4), (y * pw + x) * 4); }
+            pc.getContext("2d")!.putImageData(pd, 0, 0);
+            const out = await canvasBlob(pc, "png"), id = uid(); pc.width = pc.height = 0;
+            await kvSet("img:" + id, out); urls[id] = URL.createObjectURL(out);
+            pieces.push({ id: uid(), blockId: im.blockId, assetId: id, x: fb.x + (part.x0 / W) * fb.w, y: fb.y + (part.y0 / H) * fb.h, w: (pw / W) * fb.w, h: (ph / H) * fb.h, ...(im.tint ? { tint: im.tint } : {}) });
+          }
+          if (mode !== "copy") {
+            for (let i = 0; i < part.mask.length; i++) if (part.mask[i]) px[i * 4 + 3] = 0;
+            ctx.putImageData(data, 0, 0);
+            const out = await canvasBlob(cv, "png"), id = uid();
+            await kvSet("img:" + id, out); urls[id] = URL.createObjectURL(out); changed.set(im.id, id);
+          }
+        }
+        cv.width = cv.height = 0;
+      }
+      if (!changed.size && !pieces.length) { flash("Hier ist nichts im Bild – den Buchstaben oder Pfeil ganz umfahren"); return; }
+      await Promise.all(Object.values(urls).map((u) => { const el = new Image(); el.src = u; return el.decode().catch(() => undefined); })); // erst laden, dann tauschen: kein Aufblitzen
+      setImgUrls((u) => ({ ...u, ...urls }));
+      if (mode === "copy") {
+        sharedClip.noteId = noteId; sharedClip.strokes = []; sharedClip.texts = [];
+        sharedClip.images = pieces.map((im) => ({ assetId: im.assetId, x: im.x, y: (topsRef.current[im.blockId] ?? 0) + im.y, w: im.w, h: im.h, tint: im.tint }));
+        persistClip(); setClipCount(clipSize()); flash("Teil kopiert · freie Stelle antippen, dann „Einfügen“"); return;
+      }
+      imagesRef.current = [...imagesRef.current.map((im) => (changed.has(im.id) ? { ...im, assetId: changed.get(im.id)! } : im)), ...pieces];
+      lastLasso.current = null;
+      if (pieces.length === 1 && !sel.current.size) setSelImg(pieces[0].id); else if (pieces.length) sel.current = new Set([...sel.current, ...pieces.map((q) => q.id)]);
+      pushHist(s0); bump(); schedule();
+      flash(mode === "lift" ? "Teil herausgelöst · jetzt einzeln verschieben, färben oder löschen" : "Im Bild gelöscht · Rückgängig mit Strg+Z");
+    } catch (err) { flash(isQuotaError(err) ? "Der Gerätespeicher ist voll – Bild nicht geändert" : "Bild konnte nicht bearbeitet werden"); }
+    finally { partBusy.current = false; setSaved(""); }
   };
   /** Ausgewähltes Bild (z. B. eingefügter PDF-Ausschnitt) einfärben; undefined = Originalfarben */
   const tintSelImage = (c: string | undefined) => {
@@ -4000,6 +4147,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     sharedClip.images = imagesRef.current.filter((im) => (only ? im.id === only : sel.current.has(im.id))).map((im) => ({ assetId: im.assetId, x: im.x, y: top(im.blockId) + im.y, w: im.w, h: im.h, tint: im.tint, crop: im.crop }));
     persistClip();
     setClipCount(clipSize()); bump();
+    const n = clipSize(); flash(`${n} ${n === 1 ? "Element" : "Elemente"} kopiert · freie Stelle antippen, dann „Einfügen“`);
   };
   const pasteClip = () => {
     if (!clipSize()) return;
@@ -4026,11 +4174,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     strokes.current = [...strokes.current, ...ps];
     textFields.current = [...textFields.current, ...pt];
     const pi: ImageItem[] = sharedClip.images.map((im) => { // Bild/PDF-Ausschnitt: Block = der, in dem seine Oberkante liegt
-      const ax = clamp(im.x + dx, 0, Math.max(0, PAGE_W - im.w)), ay = Math.max(0, im.y + dy), b = blockAt(ay);
+      const ax = im.x + dx, ay = Math.max(0, im.y + dy), b = blockAt(ay);
       growTail(ay + im.h);
       return { id: uid(), blockId: b.id, assetId: im.assetId, x: ax, y: ay - (topsRef.current[b.id] ?? 0), w: im.w, h: im.h, tint: im.tint, ...(im.crop ? { crop: im.crop } : {}) };
     });
-    const mixed = pi.length > 0 && ps.length + pt.length > 0; // Formel + Ausschnitt zusammen eingefügt → gemeinsam weiter verschiebbar
+    const mixed = pi.length + ps.length + pt.length > 1; // mehrere Teile (Ausschnitte, Schrift, Text) zusammen eingefügt → gemeinsam weiter verschiebbar
     if (pi.length) { imagesRef.current = [...imagesRef.current, ...pi]; if (!mixed) setSelImg(pi[pi.length - 1].id); }
     sharedClip.noteId = noteId;
     persistClip(); setClipCount(clipSize());
@@ -4130,7 +4278,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   });
 
   const clipFilled = clipCount > 0;
-  const showBar = !readOnly && !splitAt && (sel.current.size > 0 || !!selImg || (tool === "lasso" && (clipFilled || lassoOverPdf())));
+  const parts = tool === "lasso" && !readOnly ? partTargets() : [];
+  const inkSelected = tool === "lasso" && strokes.current.some((q) => sel.current.has(q.id) && q.tool === "pen" && !q.tape);
+  const showBar = !readOnly && !splitAt && (sel.current.size > 0 || !!selImg || parts.length > 0 || (tool === "lasso" && (clipFilled || lassoOverPdf())));
   // pointerdown feuert sofort (keine 300-ms-Klickverzögerung) und gilt für Finger, Stift und Maus
   const abtn = (label: string, on: () => void, off: boolean) => (
     <button key={label} disabled={off} style={{ touchAction: "manipulation" }}
@@ -4157,14 +4307,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     else setCustomColors((old) => old.filter((x) => x !== c));
   };
   // Obere Leiste zeigt nur, WAS gewählt ist; die Optionen stehen in der Kontextleiste darunter (Vorlage „XNTS Werkzeugleiste“)
-  type TopTool = Tool | "lab" | "func";
+  type TopTool = Tool | "lab" | "func" | "geo";
   const TOP_TOOLS: { id: TopTool; label: string }[] = [
     { id: "pen", label: "Stift" }, { id: "eraser", label: "Radierer" }, { id: "lasso", label: "Lasso" }, { id: "shape", label: "Form" },
-    { id: "line", label: "Linie/Pfeil" }, { id: "text", label: "Text" }, { id: "sticky", label: "Notizzettel" }, { id: "lab", label: "Labor" }, { id: "func", label: "Funktion f(x)" },
+    { id: "line", label: "Linie/Pfeil" }, { id: "text", label: "Text" }, { id: "sticky", label: "Notizzettel" }, { id: "lab", label: "Labor" }, { id: "func", label: "Funktion f(x)" }, { id: "geo", label: "Geometrie (3D)" },
     { id: "laser", label: "Laserpointer" }, { id: "space", label: "Mehr Platz einfügen" },
   ];
   const MAIN_TOOLS: TopTool[] = ["pen", "eraser", "lasso", "shape", "line", "text"];
-  const topActive = (id: TopTool) => id === "pen" ? tool === "pen" || tool === "highlighter" || tool === "tape" : id === "lab" ? labOpen : id === "func" ? functionDialog : tool === id;
+  const topActive = (id: TopTool) => id === "pen" ? tool === "pen" || tool === "highlighter" || tool === "tape" : id === "lab" ? labOpen : id === "func" ? functionDialog : id === "geo" ? !!activeGeo : tool === id;
   const toolIcon = (kind: Tool) => {
     const paths: Record<Tool, React.ReactNode> = {
       pen: <><path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/><path d="m14.5 7.5 3 3"/></>,
@@ -4184,6 +4334,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const topIcon = (id: TopTool) => id === "lab"
     ? <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M9 3h6M10 3v6l-5.2 9.1A2 2 0 0 0 6.5 21h11a2 2 0 0 0 1.7-2.9L14 9V3M7.4 15h9.2"/></svg>
     : id === "func" ? <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 20h16M4 20V4M6 17c3-9 5-9 7-4s4 4 6-6"/></svg>
+    : id === "geo" ? <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg>
     : id === "pen" && tool === "highlighter" ? toolIcon("highlighter") // Stift-Platz zeigt beim Textmarker dessen eigenes Symbol (nicht den Stift)
     : toolIcon(id);
   const pickTop = (id: TopTool) => {
@@ -4191,6 +4342,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     if (MAIN_TOOLS.includes(id)) setMoreOpen(false); // Hauptwerkzeug gewählt → „weitere Werkzeuge“ wieder einklappen
     if (id === "lab") { setLabOpen((v) => !v); return; }
     if (id === "func") { openFunctionForSelection(); return; }
+    if (id === "geo") { if (activeGeo) setActiveGeo(null); else if (tool === "lasso" && inkSelected) geoFromSelection(); else insertGeo(); return; }
     if (topActive(id)) { setCtxOpen((v) => !v); return; } // gewähltes Werkzeug erneut antippen = Kontextleiste ein/aus
     setCtxOpen(true); pickTool(id);
   };
@@ -4392,7 +4544,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         {slider(eraserSize, setEraserSize, "Radierergröße frei einstellen", (v) => `${Math.round((6 + v * 3) * 2)} px`) /* echter Durchmesser des Radierkreises (eraseR) */}
       </div>
       <CtxSep />
-      <button type="button" role="switch" aria-checked={scribbleEraseEnabled} className="xnts-ctx__switch" onClick={() => setScribbleEraseEnabled(!scribbleEraseEnabled)} title="Wenn an: Mit Stift oder Marker über etwas kritzeln löscht es">
+      <button type="button" role="switch" aria-checked={scribbleEraseEnabled} className="xnts-ctx__switch" onClick={() => setScribbleEraseEnabled(!scribbleEraseEnabled)} title="Wenn an: Mit einem Stift über etwas kritzeln löscht es">
         <span aria-hidden="true" />Kritzelradierer {scribbleEraseEnabled ? "an" : "aus"}
       </button>
     </>;
@@ -4510,7 +4662,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         {/* Mitte: Werkzeuggruppe sitzt in der Bildschirmmitte (Raster 1fr auto 1fr), wächst beim Ausklappen nach beiden Seiten */}
         <div className="xnts-bar__center">
         {canEdit && <div className="xnts-tools xnts-bar__tools" role="toolbar" aria-label="Werkzeuge">
-          {TOP_TOOLS.filter((t) => MAIN_TOOLS.includes(t.id) || (toolsOpen && !MAIN_TOOLS.includes(t.id)) || topActive(t.id)).map((t) => { const label = t.id === "pen" && tool === "highlighter" ? "Textmarker" : t.label; return <button key={t.id} type="button" title={label + (topActive(t.id) && t.id !== "lab" && t.id !== "func" ? " – nochmal antippen blendet die Optionen ein/aus" : "")} aria-label={label} aria-pressed={topActive(t.id)} data-active={topActive(t.id) || undefined} className={"xnts-tools__btn" + (MAIN_TOOLS.includes(t.id) ? "" : " is-extra")} onClick={() => pickTop(t.id)}>{topIcon(t.id)}</button>; })}
+          {TOP_TOOLS.filter((t) => MAIN_TOOLS.includes(t.id) || (toolsOpen && !MAIN_TOOLS.includes(t.id)) || topActive(t.id)).map((t) => { const label = t.id === "pen" && tool === "highlighter" ? "Textmarker" : t.label; return <button key={t.id} type="button" title={label + (topActive(t.id) && t.id !== "lab" && t.id !== "func" && t.id !== "geo" ? " – nochmal antippen blendet die Optionen ein/aus" : "")} aria-label={label} aria-pressed={topActive(t.id)} data-active={topActive(t.id) || undefined} className={"xnts-tools__btn" + (MAIN_TOOLS.includes(t.id) ? "" : " is-extra")} onClick={() => pickTop(t.id)}>{topIcon(t.id)}</button>; })}
           <span ref={functionMenuTriggerRef} className="notiz-toolbar__menu-trigger">
             <button type="button" className="xnts-tools__btn" onClick={() => { setNavOpen(false); if (!toolsOpen) setMoreOpen(true); else { setFunctionMenuOpen((v) => !v); setViewMenuOpen(false); } }} aria-haspopup="true" aria-expanded={allTools ? functionMenuOpen : moreOpen} aria-controls={`${toolbarId}-function`} aria-pressed={functionMenuOpen}
               title={toolsOpen ? "Mehr: Papier, Importieren, PDF/Bild exportieren, Drucken" : "Mehr Werkzeuge: Notizzettel, Labor, Funktion, Laser"} aria-label="Mehr">
@@ -4587,7 +4739,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             {canEdit && <><div className="xnts-ctx__group" role="group" aria-label="Papier">
               <span className="xnts-ctx__label">Papier</span>
               <select className="xnts-ctx__select" value={tpl} onChange={(e) => setTplState(e.target.value as Tpl)} aria-label="Papiervorlage">
-                <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="gridL">Kariert (wie Goodnotes)</option><option value="grid">Kariert 5 mm</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
+                <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="gridL">Kariert</option><option value="grid">Karo 5 mm</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
               </select>
             </div>
             <CtxSep /></>}
@@ -4640,7 +4792,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                   <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setPagesMenu(false); setCtxOpen(true); setTool("space"); }}><b>⇕ Mehr Platz einfügen</b><small>tippen &amp; ziehen</small></button>
                   <label className="xnts-pop__row" role="menuitem"><b>▦ Papiervorlage</b>
                     <select className="xnts-ctx__select" value={tpl} onChange={(e) => { setTplState(e.target.value as Tpl); setPagesMenu(false); }} aria-label="Papiervorlage">
-                      <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="gridL">Kariert (wie Goodnotes)</option><option value="grid">Kariert 5 mm</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
+                      <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="gridL">Kariert</option><option value="grid">Karo 5 mm</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
                     </select></label>
                 </div></Layer>}
               </span>}</div>
@@ -4752,7 +4904,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </div>}
         <div ref={scRef} className="xnts-canvas-scroll flex-1 min-w-0 overflow-auto relative" style={{ touchAction: IS_IOS ? "pan-x pan-y" : "none", WebkitOverflowScrolling: "touch", cursor: tool === "laser" ? "none" : readOnly ? "grab" : tool === "lasso" ? "crosshair" : tool === "eraser" ? "none" : tool === "text" ? "text" : tool === "sticky" ? "copy" : tool === "space" ? "row-resize" : "default" }}
           onDragEnter={onDragEnterExt} onDragOver={onDragOverExt} onDragLeave={onDragLeaveExt} onDrop={onDropExt}
-          onPointerDownCapture={(e) => { if (selImg && !(e.target as Element).closest?.(".xnts-img")) setSelImg(null); }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+          onPointerDownCapture={(e) => { const on = (e.target as Element).closest?.<HTMLElement>(".xnts-img"); if (selImg && on?.dataset.img !== selImg && !on?.classList.contains("xnts-img--crop")) setSelImg(null); if (activeGeo && !(e.target as Element).closest?.(".xnts-geo")) setActiveGeo(null); }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
           onPointerLeave={(e) => { if (e.pointerType !== "touch" && !gestureOn.current && hover.current) { hover.current = null; schedule(); } }}
           onLostPointerCapture={(e) => { if (e.pointerType !== "touch" && gestureOn.current && e.pointerId === penPointer.current) finishDangling(e); }}
           onContextMenu={(e) => e.preventDefault() /* Stift-Seitentaste und „Gedrückt halten“ unter Windows öffnen sonst das Kontextmenü und brechen den Strich ab */}
@@ -4823,7 +4975,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 // Teil einer gemischten Lasso-Auswahl: Ereignisse gehen an die Zeichenfläche (gemeinsam verschieben/skalieren mit den Griffen der Auswahl).
                 // Verankert: nimmt keine Stiftereignisse an – so lassen sich Formeln darauf mit dem Lasso auswählen, löschen und stapeln.
                 return <div key={im.id} className={"xnts-img" + (on ? " is-selected" : "") + (im.anchor ? " is-anchored" : "")} style={{ left: im.x, top: (tops[im.blockId] ?? 0) + im.y, width: im.w, height: im.h, pointerEvents: editable && !inGroup && !im.anchor ? "auto" : "none", cursor: editable && !im.anchor ? "move" : undefined }}
-                  onPointerDown={(e) => startImageDrag(e, im0, "move")}>
+                  data-img={im.id} onPointerDown={(e) => { if (selImg === im.id || e.pointerType === "touch") startImageDrag(e, im0, "move"); }}>
                   {c ? <div className="xnts-crop__clip">{visual(fw, fh, -c.x * fw, -c.y * fh)}</div> : visual(fw, fh)}
                   {im.anchor && (on || editable) && <span className="xnts-img__pin" style={{ transform: `scale(${1 / zoom})` }} title="Verankert" aria-label="Verankert">⚓</span>}
                   {selImg === im.id && editable && !im.anchor && <>
@@ -4834,7 +4986,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                     {im.free && ([4, 5, 6, 7] as const).map((k) => <span key={k} className={"xnts-img__edge xnts-img__edge--" + ["n", "e", "s", "w"][k - 4]} style={{ transform: `scale(${1 / zoom})` }} title="Ziehen: nur in diese Richtung" onPointerDown={(e) => startImageDrag(e, im, "resize", k)} />)}
                   </>}
                 </div>; })}
-              {stickiesRef.current.filter((n) => tops[n.blockId] !== undefined).map((n) => (
+              {stickiesRef.current.filter((n) => !n.geo && tops[n.blockId] !== undefined).map((n) => (
                 <div key={n.id} className={"xnts-sticky" + (n.folded ? " is-folded" : "")} style={{ left: n.x, top: tops[n.blockId] + n.y, width: n.w, background: n.color }} onPointerDown={(e) => e.stopPropagation()}>
                   <div className="xnts-sticky__bar" onPointerDown={(e) => { if (!readOnly) startStickyDrag(e, n); }} title={readOnly ? undefined : "Ziehen: Zettel verschieben"}>
                     <span aria-hidden="true">⋮⋮</span>
@@ -4863,6 +5015,12 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 </div>
               ))}
             </div>
+            {stickiesRef.current.filter((n) => n.geo && tops[n.blockId] !== undefined).map((n) => (
+              <div key={n.id} className="absolute" style={{ left: n.x * zoom, top: (tops[n.blockId] + n.y) * zoom, width: 0, height: 0, zIndex: activeGeo === n.id ? 26 : undefined }}>
+                <GeoObject data={n.geo!} zoom={zoom} active={activeGeo === n.id} editable={canEdit && !pdfDeleteMode} onActivate={(on) => setActiveGeo(on ? n.id : null)}
+                  onChange={(geo) => { const s0 = snap(); editSticky(n.id, { geo }); pushHist(s0); }} onMoveStart={(e) => startGeoMove(e, n)}
+                  onDelete={() => { deleteSticky(n.id); setActiveGeo(null); flash("Geometrie gelöscht · Rückgängig mit Strg+Z"); }} onCopy={() => addGeo(n.geo!, { x: clamp(n.x + 60, 0, PAGE_W), y: tops[n.blockId] + n.y + 60 })} />
+              </div>))}
             {textFields.current.map((tf0) => { const tf = liveText(tf0), expression = functionExpressionFromText(tf.text); return (
               <div key={tf.id} className="absolute" style={{ left: tf.x * zoom, top: ((topsRef.current[tf.blockId] ?? 0) + tf.y) * zoom, width: tf.width * zoom, pointerEvents: tool === "text" && !readOnly ? "auto" : "none" }}>
                 {tool === "text" && <div title="Verschieben" onPointerDown={(e) => startTextDrag(e, tf)} className="absolute -top-4 -left-1 w-6 h-4 rounded-t bg-blue-500/80 cursor-move" />}
@@ -4873,7 +5031,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                   className={`w-full bg-transparent outline-none resize-none overflow-hidden border border-dashed rounded-sm leading-snug block ${readOnly || focus ? "border-transparent" : "border-blue-300/70"}`}
                   style={{ color: tf.color, textShadow: haloShadow(strokeHalo(tf, paperAtY((topsRef.current[tf.blockId] ?? 0) + tf.y)), Math.max(1, zoom)), fontSize: tf.fontSize * zoom, height: textH(tf) * zoom }} />
                 {(() => { // mehrere Kurven bzw. Ableiten/Integrieren je Kurve → gemeinsamer Graph; ältere Einzelfunktionen behalten ihren bisherigen Graphen
-                  const curves = curvesFromText(tf.text, tf.functionCurves), multi = curves.length > 1 || (!!tf.functionCurves && curves.length > 0);
+                  const curves = curvesFromText(tf.text, tf.functionCurves), multi = curves.length > 0;
                   if (!multi && !expression) return null;
                   const setHidden = (hidden: boolean) => { const before = snap(); editText(tf.id, { plotHidden: hidden }); pushHist(before); schedule(); };
                   if (tf.plotHidden) return readOnly ? null : <button type="button" className="xnts-function-plot__reopen absolute left-0" style={{ top: (textH(tf) + 6) * zoom, pointerEvents: "auto" }}
@@ -4883,7 +5041,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                   const pw = tf.plotW ?? plotDefaultW(tf), ph = tf.plotH ?? 230, move = canEdit ? (e: React.PointerEvent) => startPlotDrag(e, tf, "move") : undefined;
                   return <div className="absolute xnts-plot-win" style={{ left: (tf.plotDx ?? 0) * zoom, top: (textH(tf) + 8 + (tf.plotDy ?? 0)) * zoom, width: pw * zoom, pointerEvents: "auto", zIndex: 25, touchAction: "none" }}
                     onPointerDown={(e) => e.stopPropagation()} onPointerMove={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-                    {multi ? <MultiFunctionPlot curves={curves} onClose={close} width={pw * zoom} height={ph * zoom} onMoveStart={move} onEdit={canEdit ? (i, expr) => editCurve(tf, i, expr) : undefined}
+                    {multi ? <MultiFunctionPlot curves={curves} params={tf.functionParams} onParams={canEdit ? (functionParams) => { const before = snap(); editText(tf.id, { functionParams }); pushHist(before); } : undefined} onClose={close} width={pw * zoom} height={ph * zoom} onMoveStart={move} onEdit={canEdit ? (i, expr) => editCurve(tf, i, expr) : undefined}
                       onFlags={readOnly ? undefined : (flags) => { const before = snap(); editText(tf.id, { functionCurves: flags }); pushHist(before); schedule(); }} /> : <FunctionPlot expression={expression!} onClose={close} onMoveStart={move} />}
                     {canEdit && <span className="xnts-plot-resize" onPointerDown={(e) => startPlotDrag(e, tf, "resize")} title="Ziehen: Fenstergröße ändern" aria-hidden="true" />}
                   </div>; })()}
@@ -4964,7 +5122,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             <section className="notiz-settings-section">
               <h3>Zwischenraum</h3><label htmlFor="settings-template">Papierlayout</label>
               <select id="settings-template" disabled={readOnly} value={tpl} onChange={(e) => setTplState(e.target.value as Tpl)} className="notiz-settings-select">
-                <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="gridL">Kariert (wie Goodnotes)</option><option value="grid">Kariert 5 mm</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
+                <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="gridL">Kariert</option><option value="grid">Karo 5 mm</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
               </select><p>Gilt für eingefügte Schreibflächen zwischen PDF-Seiten. Das Raster bleibt an der Seite verankert.</p>
               <label className="notiz-check-row"><input type="checkbox" checked={pageMarkers} onChange={(e) => setPageMarkers(e.target.checked)} /><span><strong>A4-Seitengrenzen anzeigen</strong><small>Zeigt wie das Ende eines Blatts, wo eine neue A4-Druckseite beginnt. Genau dort trennt auch der Druck; PDF-Seiten werden einzeln gedruckt.</small></span></label>
             </section>
@@ -4989,10 +5147,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               <p>Beruhigt zittrige Striche schon beim Schreiben und glättet sie beim Absetzen nach. Start, Ende und Ecken bleiben erhalten. Gilt für neue Striche.</p>
               <label htmlFor="pen-barrel">Seitentaste des Stifts</label>
               <select id="pen-barrel" value={barrelAction} onChange={(e) => setBarrelAction(e.target.value as "lasso" | "eraser" | "none")} className="notiz-settings-select">
-                <option value="lasso">Lasso-Auswahl (wie OneNote)</option><option value="eraser">Radierer</option><option value="none">Keine Funktion</option>
+                <option value="lasso">Lasso-Auswahl</option><option value="eraser">Radierer</option><option value="none">Keine Funktion</option>
               </select>
               <p>Die Rückseite des Stifts (Radierer-Ende, z. B. Surface Pen oder Slim Pen 2) radiert immer – unabhängig vom gewählten Werkzeug. Kugelschreiber schreibt gleichmäßig, Füller reagiert auf Druck und Strichrichtung, Bleistift ist körnig und wird mit Druck dunkler. Voraussetzung: Das Gerät meldet Stiftrückseite, Seitentaste und Druck an die App (Windows Ink).</p>
-              <label className="notiz-check-row"><input type="checkbox" checked={scribbleEraseEnabled} onChange={(e) => setScribbleEraseEnabled(e.target.checked)} /><span><strong>Kritzelradierer</strong><small>Standardmäßig an: Kritzele mit Stift oder Marker über einen Strich oder ein Textfeld, um es zu löschen. Hier abschalten, wenn du die Geste nicht möchtest.</small></span></label>
+              <label className="notiz-check-row"><input type="checkbox" checked={scribbleEraseEnabled} onChange={(e) => setScribbleEraseEnabled(e.target.checked)} /><span><strong>Kritzelradierer</strong><small>Standardmäßig an: Kritzele mit einem Stift über einen Strich oder ein Textfeld, um es zu löschen. Der Textmarker löscht nie. Hier abschalten, wenn du die Geste nicht möchtest.</small></span></label>
             <PenPreview kind={activePen.kind} size={size} color={color} smoothing={inkSmoothing} sensitivity={pressureSensitivity} />
               <details className="xnts-diag-details"><summary>Stift testen (Diagnose)</summary><PenDiagnostic /></details>
             </section>
@@ -5023,16 +5181,19 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           <h2 id="function-dialog-title">Funktion darstellen</h2>
           <span className="notiz-function-dialog__label">Funktionen – pro Kurve ableiten, integrieren oder beides</span>
           <div className="notiz-function-rows">
-            {functionRows.map((r, k) => <div key={k} className="notiz-function-row">
+            {functionRows.map((r, k) => <Fragment key={k}>{inkRows[k] && <div className="xnts-ink-read" role="group" aria-label={`Gelesene Zeichen von ${FUNCTION_NAMES[k]}`}><small>Gelesen – falsches Zeichen antippen und ändern:</small>
+              {inkRows[k].symbols.map((q, j) => <select key={j} value={q.label} aria-label={`Zeichen ${j + 1}: ${q.label}`} className={inkRows[k].fixed.has(j) ? "is-fixed" : q.guesses.length > 1 && q.guesses[1].score - q.guesses[0].score < 0.006 ? "is-unsure" : ""} onChange={(e) => fixSymbol(k, j, e.target.value)}>
+                {[...new Set([q.label, ...q.guesses.map((g) => g.label), ..."0123456789x+-=().abcdefghiklmnopstuvwyAB/√π", "frac"])].map((l) => <option key={l} value={l}>{l === "frac" ? "Bruchstrich" : l}</option>)}</select>)}</div>}
+            <div className="notiz-function-row">
               <label htmlFor={`function-expression-${k}`}>{FUNCTION_NAMES[k]}(x) =</label>
               <input id={`function-expression-${k}`} autoFocus={k === 0} value={r.expr} onChange={(e) => setFunctionRows((rs) => rs.map((x, j) => (j === k ? { ...x, expr: e.target.value } : x)))} placeholder="z. B. 2(x - 3)^2 - 4" />
               <button type="button" aria-pressed={r.d} onClick={() => setFunctionRows((rs) => rs.map((x, j) => (j === k ? { ...x, d: !x.d } : x)))} title="Ableitung zeigen">{FUNCTION_NAMES[k]}′ ableiten</button>
               <button type="button" aria-pressed={r.i} onClick={() => setFunctionRows((rs) => rs.map((x, j) => (j === k ? { ...x, i: !x.i } : x)))} title="Stammfunktion zeigen">∫ integrieren</button>
-              {functionRows.length > 1 && <button type="button" className="notiz-function-row__remove" aria-label={`Kurve ${FUNCTION_NAMES[k]} entfernen`} onClick={() => setFunctionRows((rs) => rs.filter((_, j) => j !== k))}>✕</button>}
-            </div>)}
+              {functionRows.length > 1 && <button type="button" className="notiz-function-row__remove" aria-label={`Kurve ${FUNCTION_NAMES[k]} entfernen`} onClick={() => { setFunctionRows((rs) => rs.filter((_, j) => j !== k)); setInkRows((rs) => rs.filter((_, j) => j !== k)); }}>✕</button>}
+            </div></Fragment>)}
             {functionRows.length < FUNCTION_NAMES.length && <button type="button" className="notiz-function-rows__add" onClick={() => setFunctionRows((rs) => [...rs, { expr: "", d: false, i: false }])}>＋ Kurve hinzufügen</button>}
           </div>
-          <p>{functionAnchor ? "Handschrift wird lokal nicht automatisch gelesen. Tippe die Formel hier kurz ab; der interaktive Graph erscheint direkt darunter." : "Gib den Ausdruck rechts von f(x) = ein."} Unterstützt werden unter anderem x², √x, |x|, sin x, xsin(x), Rechenzeichen und Klammern. Im Graphen kannst du Werte ablesen, zoomen und ein Integral untersuchen.</p>
+          <p>{inkRows.length ? "Deine Handschrift wurde auf diesem Gerät gelesen. Korrigierte Zeichen merkt sich XNTS für das nächste Mal." : "Gib den Ausdruck rechts von f(x) = ein oder umfahre eine geschriebene Formel mit dem Lasso."} Erlaubt sind z. B. x², √x, |x|, sin x, 1/x. Buchstaben wie a, b, A werden zu Reglern.</p>
           <div className="notiz-function-dialog__actions"><button type="button" onClick={() => setFunctionDialog(false)}>Abbrechen</button><button type="submit">Graph einfügen</button></div>
         </form>
       </div>}
@@ -5055,11 +5216,15 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             {abtn("✓ Fertig", finishCrop, false)}
           </> : <>
           {tool === "lasso" && lassoOverPdf() && abtn("PDF-Ausschnitt kopieren", () => void copyPdfCut(), false)}
+          {parts.length > 0 && <span className="xnts-part" role="group" aria-label="Umfahrener Teil im Bild"><b>Teil im Bild</b>
+            {abtn("Löschen", () => void editImagePart("delete"), false)}{abtn("Herauslösen", () => void editImagePart("lift"), false)}{abtn("Kopieren", () => void editImagePart("copy"), false)}</span>}
           {tool === "lasso" && sel.current.size > 0 && abtn("▭ In Rechteck", lassoToRect, false)}
-          {abtn("Kopieren", copySel, sel.current.size === 0 && !selImg)}
+          {inkSelected && abtn("📈 Als Graph", openFunctionForSelection, false)}
+          {inkSelected && abtn("◬ Als Geometrie", geoFromSelection, false)}
+          {(sel.current.size > 0 || !!selImg || !parts.length) && abtn("Kopieren", copySel, sel.current.size === 0 && !selImg)}
           {abtn("Einfügen", pasteClip, !clipFilled)}
-          {abtn("Löschen", deleteSel, sel.current.size === 0 && !selImg)}
-          {abtn("Als Bild teilen", () => void exportSelectionImage(), sel.current.size === 0 && !selImg)}
+          {(sel.current.size > 0 || !!selImg || !parts.length) && abtn("Löschen", deleteSel, sel.current.size === 0 && !selImg)}
+          {(sel.current.size > 0 || !!selImg || !parts.length) && abtn("Als Bild teilen", () => void exportSelectionImage(), sel.current.size === 0 && !selImg)}
           {(sel.current.size > 0 || !!selImg) && <>
             <span className="w-px self-stretch bg-slate-200 mx-1" aria-hidden="true" />
             {colorSlots.map((c) => (
@@ -5068,7 +5233,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 className="w-12 h-12 rounded-full border-2 border-white shadow ring-1 ring-slate-300 active:scale-95" />
             ))}
             {selImg && imagesRef.current.find((im) => im.id === selImg)?.tint && abtn("Originalfarbe", () => tintSelImage(undefined), false)}
+            {!selImg && imagesRef.current.some((im) => sel.current.has(im.id) && im.tint) && abtn("Originalfarbe", () => { const b0 = snap(); imagesRef.current = imagesRef.current.map((im) => (sel.current.has(im.id) ? { ...im, tint: undefined } : im)); pushHist(b0); bump(); schedule(); }, false)}
             {selImg && !sel.current.size && (() => { const im = imagesRef.current.find((x) => x.id === selImg); return im && <>
+              {abtn("Teil bearbeiten", () => { setSelImg(null); lastLasso.current = null; flash("Jetzt einen Buchstaben, ein Zeichen oder einen Pfeil im Bild umfahren"); }, false)}
               {!im.anchor && abtn("✂ Zuschneiden", startCrop, false)}
               {!im.anchor && abtn("Seitenbreite", () => scaleSelImage("fit"), false)}
               {!im.anchor && abtn(im.free ? "Seitenverhältnis: frei" : "Seitenverhältnis: fest", toggleImgFree, false)}

@@ -906,7 +906,7 @@ select {
 .xnts-lab-panel [data-id] { scroll-margin-top: 240px; scroll-margin-bottom: 150px; }
 
 /* Stift-Vorschau, Diagnose und Einführung */
-.xnts-pen-preview { margin: 10px 0 0; padding: 6px; background: var(--xnts-paper); border: 1px solid var(--xnts-ink); border-radius: 4px; }
+.xnts-pen-preview { margin: 10px 0 0; padding: 6px; background: #fffdf7; border: 1px solid var(--xnts-ink); border-radius: 4px; }
 .xnts-pen-preview svg { display: block; width: 100%; height: auto; }
 .xnts-pen-preview figcaption { margin-top: 4px; font-size: 11px; color: #4a4036; }
 .xnts-diag-details { margin-top: 10px; }
@@ -2707,3 +2707,49 @@ html[data-look] .xnts-home__look { max-height: calc(100dvh - 110px); overflow-y:
   html[data-look] .notiz-workspace .notiz-toolbar.xnts-bar.xnts-bar { column-gap: 4px; }
   html[data-look] :is(.xnts-bar__nav, .xnts-bar__menurow, .xnts-bar__center, .xnts-bar__right) { padding: 0 3px; }
 }
+
+/* ───────── 1.0.35: Funktionsfenster, Geometrie, Teil im Bild ───────── */
+.xnts-function-plot header { flex-wrap: wrap; }
+.xnts-multi-plot header { display: grid; grid-template-columns: auto auto minmax(0, 1fr); }
+.xnts-multi-plot .xnts-function-plot__readout { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; font-size: 11px; } /* feste Zeile: der Kopf ändert beim Ablesen nicht mehr seine Höhe */
+.xnts-multi-plot .xnts-function-plot__controls { grid-column: 1 / -1; flex-wrap: wrap; gap: 5px; }
+.xnts-multi-plot .xnts-function-plot__controls button { min-width: 34px; height: 32px; }
+.xnts-multi-plot .xnts-plot-drag__grip { font-size: 18px; padding: 2px 4px; }
+.xnts-multi-plot__svg text { font-size: 10px; }
+.xnts-plot-sliders { display: grid; gap: 2px; padding-top: 4px; border-top: 1px dashed #d8d3c5; }
+.xnts-plot-sliders__toggle { justify-self: start; padding: 4px 6px; border: 0; background: transparent; color: #5738df; font-weight: 800; font-size: 12px; cursor: pointer; }
+.xnts-plot-slider { display: grid; grid-template-columns: minmax(34px, auto) minmax(0, 1fr) 52px; align-items: center; gap: 8px; min-height: 32px; }
+.xnts-plot-slider b { font: 700 13px ui-monospace, Consolas, monospace; color: #191620; }
+.xnts-plot-slider input { width: 100%; height: 28px; accent-color: #5738df; touch-action: pan-y; }
+.xnts-plot-slider output { text-align: right; font: 700 12px ui-monospace, Consolas, monospace; color: #191620; }
+.xnts-geo { position: absolute; }
+.xnts-geo svg { display: block; overflow: visible; }
+.xnts-geo.is-active svg { outline: 1.5px dashed rgb(87 56 223 / 45%); outline-offset: 2px; border-radius: 8px; cursor: grab; }
+.xnts-geo svg [data-face] { cursor: pointer; }
+.xnts-geo__grip { position: absolute; top: -16px; left: -16px; width: 34px; height: 34px; border: 2px solid #fff; border-radius: 50%; background: #5738df; color: #fff; font-size: 16px; line-height: 1; cursor: move; touch-action: none; pointer-events: auto; box-shadow: 0 1px 5px rgb(0 0 0 / 30%); opacity: .55; }
+.xnts-geo.is-active .xnts-geo__grip, .xnts-geo__grip:hover, .xnts-geo__grip:focus-visible { opacity: 1; }
+.xnts-geo__panel { position: absolute; margin-left: -186px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 372px; max-width: 92vw; padding: 10px 12px; border: 1px solid #64748b; border-radius: 12px; background: #fffdf4; color: #191620; box-shadow: 0 7px 18px rgb(25 22 32 / 20%); font: 12px/1.35 Inter, system-ui, sans-serif; pointer-events: auto; user-select: none; -webkit-user-select: none; }
+.xnts-geo__row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.xnts-geo__row button, .xnts-geo__row select { min-height: 34px; padding: 0 10px; border: 1px solid #c8c3b8; border-radius: 8px; background: #fff; color: #30270f; font: 700 12px Inter, system-ui, sans-serif; cursor: pointer; }
+.xnts-geo__row button.is-on { border-color: #5738df; background: #5738df; color: #fff; }
+.xnts-geo__row button.is-danger { border-color: #b91c1c; color: #b91c1c; }
+.xnts-geo__info { flex: 1 1 0; white-space: nowrap; color: #4b5563; font-weight: 600; }
+.xnts-geo__row button.xnts-geo__color { width: 34px; padding: 0; border-radius: 50%; }
+.xnts-geo__row button.xnts-geo__color.is-on { outline: 3px solid #5738df; outline-offset: 1px; color: #30270f; }
+.xnts-geo__row:first-child { flex-wrap: nowrap; }
+.xnts-geo__row:first-child select { flex: 0 1 112px; min-width: 0; }
+.xnts-geo__row:first-child button { flex: none; }
+.xnts-geo__row:first-child .xnts-geo__info { overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
+.xnts-geo__slide { display: grid; grid-template-columns: 96px minmax(0, 1fr) 58px; align-items: center; gap: 8px; min-height: 32px; }
+.xnts-geo__slide input { width: 100%; height: 28px; accent-color: #5738df; touch-action: pan-y; }
+.xnts-geo__slide output { text-align: right; font-weight: 700; }
+.xnts-part { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; padding: 4px 6px 4px 10px; border: 1.5px solid #8b7cf6; border-radius: 14px; }
+.xnts-part > b { font-size: 13px; }
+.xnts-ink-read { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 4px 0; }
+.xnts-ink-read small { flex: 1 1 100%; opacity: .8; }
+.xnts-ink-read select { min-width: 40px; min-height: 38px; padding: 0 4px; border: 1px solid #94a3b8; border-radius: 8px; background: #fff; color: #191620; font: 700 16px ui-monospace, Consolas, monospace; text-align: center; appearance: none; -webkit-appearance: none; text-align-last: center; }
+.xnts-ink-read select.is-unsure { border: 2px solid #d97706; }
+.xnts-ink-read select.is-fixed { border: 2px solid #16a34a; }
+/* eigene Ebene je Knopf: verschwindet der Knopf, verschwindet auch sein Bild vollständig (Safari ließ ein halbes rotes ✕ stehen) */
+.xnts-img__del, .xnts-img__handle, .xnts-img__edge { will-change: transform; }
+.xnts-img.is-selected { isolation: isolate; }

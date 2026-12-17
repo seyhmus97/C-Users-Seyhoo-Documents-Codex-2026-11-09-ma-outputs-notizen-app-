@@ -59,6 +59,16 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.35 (17.12.2026, Marker, Wurzel, Bildteile, Formel → Graph, Geometrie) – vom Projektinhaber direkt beauftragt
+
+- **Textmarker:** runde Enden und Verbindungen, Antippen = runder Punkt in voller Breite. Der Kritzelradierer reagiert nur noch auf Stifte, nie auf den Marker.
+- **Wurzel √:** eigene Erkennung (`recognizeRoot`), Maße relativ zur Zeichenhöhe. Wirkt auch ohne Halten beim Absetzen; die eigenen Eckpunkte bleiben, nur gerade gezogen. Vorher wurde der kleine Abstrich bei langem Überstrich als Zittern entfernt (Γ).
+- **Bezeichnungen:** „Kariert“ / „Karo 5 mm“, „Lasso-Auswahl“ – keine Namen anderer Apps in der Oberfläche.
+- **Mehrere Bilder/PDF-Ausschnitte:** Lasso wählt alle, Kopieren/Einfügen nimmt alle mit (relative Lage bleibt). **Teil im Bild** (`imageEdit.ts`): einzelne Zeichen umfahren → Löschen, Herauslösen, Kopieren; ganze Zeichen über zusammenhängende Pixel. Jede Änderung legt ein neues Bild `img:<id>` an, das Original bleibt für Rückgängig. Bilder wählt man mit dem Stift durch Antippen; Ziehen über ein nicht gewähltes Bild zeichnet ein Lasso.
+- **Formel → Graph:** Lasso › „Als Graph“ liest Handschrift lokal (`mathInk.ts`, Mustervergleich; Korrekturen lernt das Gerät, neuer Schlüssel `xnts-math-samples`). Graph mit Reglern (Buchstaben und Zahlen), Kurve verschieben, Nullstellen/Extrema/Schnittpunkte, Fläche a–b, beschriftetes Gitter. Fenster ziehen jetzt ruckelfrei per CSS, Ereignisse mit `capture`.
+- **Geometrie (3D)** (`geometry.ts`, `GeoObject.tsx`): Werkzeug oder Skizze › „Als Geometrie“. Quader, Prisma, Pyramide, Zylinder, Kegel, Kugel: drehen, färben, aufklappen, Schnitt mit wahrer Gestalt, 3 Ansichten. Figuren: Ecken ziehen, Winkel, Seiten, Um-/Inkreis, Höhen, Winkel anlegen (180°), Viereck falten. Gespeichert als Zettel mit Feld `geo` (kein neues Speicherformat), im PDF-Export enthalten.
+- **Nicht enthalten:** Sprachsteuerung und KI-Erklärungen (bräuchten einen KI-Dienst/Backend).
+
 ### Version 1.0.34 (17.12.2026, Menü oben)
 
 - ☰ öffnet das Menü in der obersten Zeile neben ☰; Werkzeuge und Stiftzeile rutschen zusammen darunter (`data-nav`), beide bleiben sichtbar. Nach 5 s ohne Benutzung schließt sich das Menü von selbst, nie während eines Strichs oder einer Fingergeste. Das Papier wird nicht verdeckt.

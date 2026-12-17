@@ -30,3 +30,18 @@ test("Faltung: Rechteck * Rechteck = Dreieck, Gauß * Gauß = breiterer Gauß", 
   // nicht definierte Werte (√x für x < 0) zählen als 0
   assert.ok(convolve((x) => Math.sqrt(x), rect, [1], -2, 3, 600).every(Number.isFinite));
 });
+import { numberLiterals, paramNames, replaceLiteral } from "../src/mathExpression.ts";
+import { curvePoints, niceTicks } from "../src/curvePoints.ts";
+test("Regler: Buchstaben und Zahlen im Term", () => {
+  const t = P("A sin(x)+B", true); assert.deepEqual(paramNames(t), ["A", "B"]); assert.equal(E(t, 0, { A: 2, B: 3 }), 3);
+  assert.equal(E(P("ax^2+bx+c", true), 2, { a: 1, b: 2, c: 3 }), 11); assert.throws(() => P("ax")); assert.ok(Math.abs(E(P("2πx", true), 1) - 2 * Math.PI) < 1e-9);
+  const s = "x^2 - 3", l = numberLiterals(s); assert.deepEqual(l.map((q) => q.value), [2, 3]);
+  assert.equal(replaceLiteral(s, l[1], 4.5), "x^2 - 4.5"); assert.equal(replaceLiteral(s, l[1], -2), "x^2 + 2"); assert.equal(replaceLiteral("2x", numberLiterals("2x")[0], -1), "(-1)x");
+  assert.equal(E(P(replaceLiteral("x^2", numberLiterals("x^2")[0], -1)), 2), 0.5);
+});
+test("besondere Punkte und Achsenteilung", () => {
+  const q = curvePoints([(x) => x * x - 4, (x) => x - 2], -10, 10), of = (k: string) => q.filter((p) => p.kind === k);
+  assert.deepEqual(of("zero").map((p) => p.x), [-2, 2, 2]); assert.deepEqual(of("min").map((p) => [p.x, p.y]), [[0, -4]]); assert.deepEqual(of("cut").map((p) => p.x), [-1, 2]);
+  assert.equal(curvePoints([(x) => 1 / x], -10, 10).length, 0, "Polstelle ist keine Nullstelle");
+  assert.deepEqual(niceTicks(-10, 10, 5).ticks, [-10, -5, 0, 5, 10]);
+});
