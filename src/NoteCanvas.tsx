@@ -31,6 +31,7 @@ import { scribbleCovers, scribbleCoversRect, scribbleInfo, shouldAttemptScribble
 import { exportScale, isFormat, pageHeightUnits, takePendingFormat, type PageFormat } from "./pageFormat";
 import { useLookState } from "./look";
 import LookPicker from "./LookPicker";
+import Layer from "./Layer";
 
 type PdfJsModule = typeof import("pdfjs-dist");
 let pdfjsPromise: Promise<PdfJsModule> | undefined;
@@ -758,9 +759,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   // Glas-Leiste: ☰-Menü, weitere Werkzeuge und Zoom klappen in der Zeile auf; Kompakt zeigt die Werkzeug-Optionen direkt in der Zeile
   const { layout: barLayout } = useLookState();
   const [navOpen, setNavOpen] = useState(false), [moreOpen, setMoreOpen] = useState(false), [zoomOpen, setZoomOpen] = useState(false);
-  const [wideBar, setWideBar] = useState(() => window.matchMedia?.("(min-width: 1280px)").matches ?? true);
+  // Kompakt: Optionen nur dann in der Zeile, wenn die Werkzeuggruppe trotzdem genau mittig bleibt (≈ 1600 px, Auftrag 17.12. B1); sonst mittig in der zweiten Zeile
+  const [wideBar, setWideBar] = useState(() => window.matchMedia?.("(min-width: 1600px)").matches ?? true);
   useEffect(() => {
-    const m = window.matchMedia?.("(min-width: 1280px)");
+    const m = window.matchMedia?.("(min-width: 1600px)");
     if (!m) return;
     const on = () => setWideBar(m.matches);
     m.addEventListener?.("change", on);
@@ -770,7 +772,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   // Nur über ein Attribut am DOM – kein React-Neuzeichnen beim Stiftaufsetzen, und die Höhe bleibt gleich (Papier springt nicht).
   const barRef = useRef<HTMLElement>(null);
   const wakeBar = useCallback(() => { const b = barRef.current; if (b && b.dataset.idle !== "false") b.dataset.idle = "false"; }, []);
-  const restBar = useCallback(() => { const b = barRef.current; if (b && b.dataset.idle !== "true") b.dataset.idle = "true"; }, []);
+  // Ruhezustand nur beim Schreiben – nie, solange ein Fenster (Stift, Farbe, Linienart …) oder ein Leistenmenü offen ist (Auftrag 17.12., A4)
+  const restBar = useCallback(() => {
+    const b = barRef.current;
+    if (!b || b.dataset.idle === "true") return;
+    if (document.getElementById("xnts-layer")?.childElementCount || b.querySelector('[aria-expanded="true"]')) return;
+    b.dataset.idle = "true";
+  }, []);
   const functionMenuTriggerRef = useRef<HTMLDivElement>(null);
   const viewMenuTriggerRef = useRef<HTMLDivElement>(null);
   const functionMenuPanelRef = useRef<HTMLDivElement>(null);
@@ -4151,7 +4159,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   };
   // Farbfenster unter einem Farbknopf: Grundfarben, eigene Farben und freie Mischung
   const colorPop = (current: string, pickHex: (hex: string) => void, title: string) => (
-    <div className="xnts-pop xnts-pop--colors" role="dialog" aria-label={title} data-editing={paletteEdit || undefined} onPointerDown={(e) => e.stopPropagation()}>
+    <Layer><div className="xnts-pop xnts-pop--colors" role="dialog" aria-label={title} data-editing={paletteEdit || undefined} onPointerDown={(e) => e.stopPropagation()}>
       <div className="xnts-pop__head">
         <strong>{title}</strong>
         <button type="button" className="xnts-pop__edit" aria-pressed={paletteEdit} title={paletteEdit ? "Fertig" : "Farben entfernen (auch per Rechtsklick oder Gedrückthalten auf eine Farbe)"} onClick={() => setPaletteEdit((v) => !v)}>
@@ -4180,7 +4188,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           {paletteEdit && palette.length > 1 && <button type="button" className="xnts-pop__del" aria-label={`Farbe ${c} entfernen`} title="Farbe entfernen" onClick={() => removePaletteColor(c)}>×</button>}
         </span>; })}</div>
       {paletteEdit && hiddenColors.length > 0 && <button type="button" className="xnts-pop__restore" onClick={() => setHiddenColors([])}>Grundfarben wiederherstellen</button>}
-    </div>
+    </div></Layer>
   );
   // Vier Farbplätze, unabhängig voneinander: antippen = wählen, gewählten Platz nochmal antippen = Farbe dieses Platzes ändern
   const colorSlotsUi = (
@@ -4223,12 +4231,12 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       </button>
       <span className="xnts-ctx__slotwrap">
         <button type="button" className="xnts-tray__add" aria-haspopup="menu" aria-expanded={colorMenu === "penadd"} onClick={() => setColorMenu(colorMenu === "penadd" ? null : "penadd")} title="Stift hinzufügen oder verwalten" aria-label="Stift hinzufügen oder verwalten">＋</button>
-        {colorMenu === "penadd" && <div className="xnts-pop xnts-pop--menu" role="menu" aria-label="Stifte">
+        {colorMenu === "penadd" && <Layer><div className="xnts-pop xnts-pop--menu" role="menu" aria-label="Stifte">
           <strong>Stifte</strong>
           <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setColorMenu(null); addPenProfile(); }}><b>＋ Eigenen Stift hinzufügen</b><small>Kopie des aktuellen Stifts mit eigener Farbe und Größe</small></button>
           <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setColorMenu(null); setSettingsOpen(true); }}><b>☰ Meine Stifte verwalten</b><small>Aussehen, Druck, Glättung, Seitentaste</small></button>
           <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => setColorMenu(`slot${activeSlot}`)}><b>◯ Farbplätze</b><small>eigene Farben festlegen</small></button>
-        </div>}
+        </div></Layer>}
       </span>
     </div>
   );
@@ -4262,7 +4270,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               : <><path d="M4 20h4l10-10-4-4L4 16z" /><path d="M13 7l4 4" /></>}</svg>}
             <span>{fmtPx(size)} px{marker ? "" : inkMode === "art" ? " · Zeichnen" : " · Notiz"}</span><span aria-hidden="true">⌄</span>
           </button>
-          {colorMenu === "fine" && <div className="xnts-pop xnts-pop--fine" role="dialog" aria-label="Stärke und Modus">
+          {colorMenu === "fine" && <Layer><div className="xnts-pop xnts-pop--fine" role="dialog" aria-label="Stärke und Modus">
             <div className="xnts-pop__head"><strong>Strichstärke · {fmtPx(size)} px</strong>{strokeWave(marker ? "solid" : lineStyle, color, marker)}</div>
             <div className="xnts-pop__sizes" role="group" aria-label="Schnellwahl Strichgröße">
               {([["dünn", 1.5], ["mittel", 2.5], ["dick", 4]] as const).map(([l, v]) => sizeDot(v, Math.abs(size - v) < 0.01, `Strichgröße ${l}`, () => setPenSize(v)))}
@@ -4280,7 +4288,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 title="Zeichnen: echte Farbe, keine Anpassung (Weiß auf Weiß ist gewollt)">Zeichnen</button>
             </div></>}
             <small>Jeder Stift merkt sich seine Werte. Gilt für neue Striche.</small>
-          </div>}
+          </div></Layer>}
         </span>
         {!marker && <><CtxSep />
         <span className="xnts-ctx__slotwrap">
@@ -4289,11 +4297,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             aria-label="Strichart der Handschrift wählen" onClick={() => setColorMenu(colorMenu === "stroke" ? null : "stroke")}>
             {strokeWave(lineStyle, color)}<span aria-hidden="true">⌄</span>
           </button>
-          {colorMenu === "stroke" && <div className="xnts-pop xnts-pop--strokes" role="menu" aria-label="Strichart der Handschrift">
+          {colorMenu === "stroke" && <Layer><div className="xnts-pop xnts-pop--strokes" role="menu" aria-label="Strichart der Handschrift">
             <strong>Strichart</strong>
             {PEN_STROKE_STYLES.map((st) => <button key={st.id} type="button" role="menuitemradio" aria-checked={lineStyle === st.id} className="xnts-pop__row xnts-pop__stroke"
-              onClick={() => { setLineStyle(st.id); setColorMenu(null); flash(`Strichart: ${st.title}`); }}>{strokeWave(st.id, "#191620")}<b>{st.title}</b></button>)}
-          </div>}
+              onClick={() => { setLineStyle(st.id); setColorMenu(null); flash(`Strichart: ${st.title}`); }}>{strokeWave(st.id, "currentColor")}<b>{st.title}</b></button>)}
+          </div></Layer>}
         </span></>}
         <CtxSep />
         {colorSlotsUi}
@@ -4356,7 +4364,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         {LINE_STYLES.filter((l) => ["solid", "dashed", "dashdot", "arrow"].includes(l.id) || l.id === lineToolStyle).map((l) => <button key={l.id} type="button" className="xnts-ctx__line" aria-pressed={lineToolStyle === l.id} title={l.title} aria-label={l.title} onClick={() => setLineToolStyle(l.id)}>{lineIcon(l.id, lineColor)}</button>)}
         <span className="xnts-ctx__slotwrap">
           <button type="button" className="xnts-ctx__chip" aria-haspopup="dialog" aria-expanded={colorMenu === "din"} onClick={() => setColorMenu(colorMenu === "din" ? null : "din")} title="Alle Linienarten und DIN-ISO-128-Linien für Technische Zeichnungen">DIN <span aria-hidden="true">⌄</span></button>
-          {colorMenu === "din" && <div className="xnts-pop xnts-pop--din" role="dialog" aria-label="Linienarten">
+          {colorMenu === "din" && <Layer><div className="xnts-pop xnts-pop--din" role="dialog" aria-label="Linienarten">
             <strong>Linienart</strong>
             <div className="xnts-pop__lines">{LINE_STYLES.map((l) => <button key={l.id} type="button" aria-pressed={lineToolStyle === l.id} title={l.title} aria-label={l.title} onClick={() => setLineToolStyle(l.id)}>{lineIcon(l.id)}</button>)}</div>
             <strong>DIN ISO 128 · Technisches Zeichnen</strong>
@@ -4366,7 +4374,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 : <line x1="3" y1="8" x2="55" y2="8" stroke="currentColor" strokeWidth={d.size} strokeLinecap="round" strokeDasharray={d.style === "dashed" ? "7 4" : d.style === "dashdot" ? "12 3 0.1 3" : d.style === "dash2dot" ? "10 3 0.1 3 0.1 3" : undefined} />}</svg>
               <b>{d.name}</b><small>{d.use}</small></button>)}
             <small>Gilt auch für Formen (Stift › Strichart) und bleibt beim PDF-Export erhalten.</small>
-          </div>}
+          </div></Layer>}
         </span>
       </div>
       <CtxSep />
@@ -4445,6 +4453,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           </div>}
           {readOnly && <span className="xnts-chip" title="Du kannst diese Notiz ansehen, scrollen und zoomen. Zum Mitschreiben „Meine privat“ wählen oder einen Admin um das Schreibrecht bitten.">👁 Nur ansehen</span>}
         </div>
+        {/* Mitte: Werkzeuggruppe sitzt in der Bildschirmmitte (Raster 1fr auto 1fr), wächst beim Ausklappen nach beiden Seiten */}
+        <div className="xnts-bar__center">
         {canEdit && <div className="xnts-tools xnts-bar__tools" role="toolbar" aria-label="Werkzeuge">
           {TOP_TOOLS.filter((t) => MAIN_TOOLS.includes(t.id) || (moreOpen && !MAIN_TOOLS.includes(t.id)) || topActive(t.id)).map((t) => { const label = t.id === "pen" && tool === "highlighter" ? "Textmarker" : t.label; return <button key={t.id} type="button" title={label + (topActive(t.id) && t.id !== "lab" && t.id !== "func" ? " – nochmal antippen blendet die Optionen ein/aus" : "")} aria-label={label} aria-pressed={topActive(t.id)} data-active={topActive(t.id) || undefined} className={"xnts-tools__btn" + (MAIN_TOOLS.includes(t.id) ? "" : " is-extra")} onClick={() => pickTop(t.id)}>{topIcon(t.id)}</button>; })}
           <span ref={functionMenuTriggerRef} className="notiz-toolbar__menu-trigger">
@@ -4456,7 +4466,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           {moreOpen && <button type="button" className="xnts-tools__btn xnts-bar__close" onClick={() => { setMoreOpen(false); setFunctionMenuOpen(false); }} aria-label="Weitere Werkzeuge einklappen" title="Einklappen">‹</button>}
         </div>}
         {inlineCtx && <div className="xnts-ctx__inner xnts-bar__ctx" role="toolbar" aria-label="Optionen des Werkzeugs" onPointerDown={(e) => e.stopPropagation()}>{ctxContent()}</div>}
-        <span className="xnts-bar__spacer" />
+        </div>
+        {/* Rechts: Rückgängig/Wiederholen, Zoom, Titel, Mikrofon (Auftrag 17.12., B1) */}
+        <div className="xnts-bar__right">
         {pdfDeleteMode && <button className={btn(true) + " notiz-toolbar__pdf-delete"} aria-pressed onClick={togglePdfDeleteMode} title="Löschmodus beenden – PDF-Seiten sind dann wieder geschützt">🗑 Beenden</button>}
         {canEdit && <div className="xnts-bar__group xnts-bar__hist" role="group" aria-label="Rückgängig und Wiederholen">
           <button type="button" className="xnts-tools__btn" onClick={undo} disabled={!canUndo} title="Rückgängig (Strg+Z)" aria-label="Rückgängig">
@@ -4483,7 +4495,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               {rec && <span className="xnts-rec__time"><i aria-hidden="true" />{fmtDur((recNow - rec.start) / 1000)}</span>}
             </button>
             {audioClips.length > 0 && !rec && <button type="button" className="xnts-rec__count" aria-expanded={audioOpen} onClick={() => setAudioOpen((v) => !v)} title="Aufnahmen dieser Notiz" aria-label={`${audioClips.length} Aufnahmen anzeigen`}>{audioClips.length}</button>}
-            {audioOpen && <div className="xnts-pop xnts-pop--audio" role="dialog" aria-label="Aufnahmen" onPointerDown={(e) => e.stopPropagation()}>
+            {audioOpen && <Layer><div className="xnts-pop xnts-pop--audio" role="dialog" aria-label="Aufnahmen" onPointerDown={(e) => e.stopPropagation()}>
               <strong>Aufnahmen · lokal gespeichert</strong>
               {audioClips.map((c) => <div key={c.id} className="xnts-audio__row">
                 <button type="button" onClick={() => void playClip(c)} aria-label={`${c.name} abspielen`}>▶</button>
@@ -4491,8 +4503,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 <button type="button" className="is-danger" onClick={() => void deleteClip(c)} aria-label={`${c.name} löschen`}>✕</button>
               </div>)}
               {audioUrl && <audio key={audioUrl.id} src={audioUrl.url} controls autoPlay />}
-            </div>}
+            </div></Layer>}
           </span>}
+        </div>
       </header>
       {!focus && (viewMenuOpen || functionMenuOpen || (!inlineCtx && canEdit && ctxOpen && ctxContent())) && <div className="xnts-subbar">
         {!focus && viewMenuOpen && <div className="xnts-ctx xnts-ctx--menu xnts-ctx--row" onPointerDown={(e) => e.stopPropagation()}>
@@ -4528,7 +4541,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               <span className="xnts-ctx__label">PDF</span>
               {canEdit && <span className="xnts-ctx__slotwrap">
                 <button type="button" className="xnts-ctx__btn" aria-haspopup="true" aria-expanded={colorMenu === "import"} onClick={() => setColorMenu(colorMenu === "import" ? null : "import")}>Importieren <span aria-hidden="true">⌄</span></button>
-                {colorMenu === "import" && <div className="xnts-pop xnts-pop--import" role="menu" aria-label="Importieren">
+                {colorMenu === "import" && <Layer><div className="xnts-pop xnts-pop--import" role="menu" aria-label="Importieren">
                   <strong>Importieren</strong>
                   <label className="xnts-pop__row" role="menuitem"><b>📄 Dokument / PDF importieren</b><small>PDF, Word (.docx), PowerPoint (.pptx), .txt, .md</small>
                     <input type="file" accept={IMPORT_ACCEPT} hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void importDocument(f); e.target.value = ""; setColorMenu(null); setFunctionMenuOpen(false); }} /></label>
@@ -4536,7 +4549,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                     <input type="file" accept={IMAGE_ACCEPT} multiple hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; if (f.length) setPendingImages(f); e.target.value = ""; setColorMenu(null); setFunctionMenuOpen(false); }} /></label>
                   <label className="xnts-pop__row" role="menuitem"><b>📷 Foto aufnehmen</b><small>Kamera des Geräts (am PC: Dateiauswahl)</small>
                     <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; if (f.length) setPendingImages(f); e.target.value = ""; setColorMenu(null); setFunctionMenuOpen(false); }} /></label>
-                </div>}
+                </div></Layer>}
               </span>}
               <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); printNote(); }} title="Drucken in Originalgröße (100 %)">Drucken</button>
               <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); exportPdf(); }}>Als PDF exportieren</button>
@@ -4567,7 +4580,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 <button type="button" className="notiz-page-sidebar__menu" aria-haspopup="menu" aria-expanded={pagesMenu} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(), w = 260; setPagesMenuAt({ top: r.bottom + 8, left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) }); setPagesMenu((v) => !v); }} title="Seitenaktionen" aria-label="Seitenaktionen">
                   <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
                 </button>
-                {pagesMenu && <div className="xnts-pop xnts-pop--pages xnts-pop--menu" role="menu" aria-label="Seitenaktionen" style={pagesMenuAt ? { position: "fixed", top: pagesMenuAt.top, left: pagesMenuAt.left, right: "auto", transform: "none", zIndex: 60 } : undefined}>
+                {pagesMenu && <Layer><div className="xnts-pop xnts-pop--pages xnts-pop--menu" role="menu" aria-label="Seitenaktionen" style={pagesMenuAt ? { position: "fixed", top: pagesMenuAt.top, left: pagesMenuAt.left, right: "auto", transform: "none", zIndex: 60 } : undefined}>
                   <strong>Seiten</strong>
                   <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setPagesMenu(false); const last = blocksRef.current[blocksRef.current.length - 1]; if (last) { setBlocks((list) => list.map((x) => (x.id === last.id ? { ...x, height: x.height + pageH } : x))); scRef.current?.scrollTo({ top: (tops[last.id] + last.height) * zoom - 40, behavior: "smooth" }); flash("Neue Seite am Ende angefügt"); } }}><b>＋ Neue Seite</b><small>am Ende</small></button>
                   <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setPagesMenu(false); setCtxOpen(true); setTool("space"); }}><b>⇕ Mehr Platz einfügen</b><small>tippen &amp; ziehen</small></button>
@@ -4575,7 +4588,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                     <select className="xnts-ctx__select" value={tpl} onChange={(e) => { setTplState(e.target.value as Tpl); setPagesMenu(false); }} aria-label="Papiervorlage">
                       <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="grid">Kariert</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
                     </select></label>
-                </div>}
+                </div></Layer>}
               </span>}</div>
               {canEdit && <small>{hasPdf ? "⋯ an jeder Seite: verschieben, duplizieren, entfernen. Zwischen PDF-Seiten: Griff ⇕ ziehen." : "⋯ an jeder Seite: verschieben, duplizieren, entfernen."}</small>}</div>
             {blocks.map((b, i) => {
@@ -4643,28 +4656,28 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             <button type="button" aria-expanded={focusMenu === "lib"} title="Bibliothek – Ansicht wählen" aria-label="Bibliothek – Ansicht wählen" onClick={() => setFocusMenu(focusMenu === "lib" ? null : "lib")}>
               <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16.5 4.5l3.5-.9 3 15.6-3.5.9z" /></svg>
             </button>
-            {focusMenu === "lib" && <div className="xnts-pop" role="menu" aria-label="Bibliothek · Ansicht">
+            {focusMenu === "lib" && <Layer className="xnts-layer__box--focus"><div className="xnts-pop" role="menu" aria-label="Bibliothek · Ansicht">
               <strong>Bibliothek · Ansicht</strong>
               {([["tree", "Ordner", "Nach Jahren, Fächern und Themen"], ["list", "Liste", "Kompakt mit Pfad"], ["grid", "Raster", "Kacheln"], ["recent", "Zuletzt", "Zuletzt geöffnete zuerst"]] as const).map(([id, l, h]) =>
                 <button key={id} type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setFocusMenu(null); setFocus(false); window.dispatchEvent(new CustomEvent("xnts-open-library", { detail: id })); }}><b>{l}</b><small>{h}</small></button>)}
-            </div>}
+            </div></Layer>}
           </span>}
           {canEdit && !focusMini && <span className="xnts-focusbar__wrap">
             <button type="button" aria-expanded={focusMenu === "pen"} aria-pressed={tool === "pen" || tool === "highlighter"} title={`Stift wählen: ${activePen.name}`} aria-label={`Stift wählen: ${activePen.name}`} className="xnts-focusbar__pen" onClick={() => { if (tool !== "pen" && tool !== "highlighter") pickTool("pen"); setFocusMenu(focusMenu === "pen" ? null : "pen"); }}>
               <PenGlyph kind={activePen.kind} color={color} className="xnts-focusbar__pen-glyph" />
             </button>
-            {focusMenu === "pen" && <div className="xnts-pop" role="menu" aria-label="Meine Stifte">
+            {focusMenu === "pen" && <Layer className="xnts-layer__box--focus"><div className="xnts-pop" role="menu" aria-label="Meine Stifte">
               <strong>Meine Stifte</strong>
               {penProfiles.map((p) => <button key={p.id} type="button" role="menuitemradio" aria-checked={activePen.id === p.id} className="xnts-pop__row xnts-pop__pen" onClick={() => { choosePen(p); setFocusMenu(null); }}><PenGlyph kind={p.kind} color={p.color} className="xnts-pop__pen-glyph" /><b>{p.name}</b></button>)}
-            </div>}
+            </div></Layer>}
           </span>}
           {canEdit && !focusMini && (["eraser", "lasso"] as Tool[]).map((t) => <button key={t} type="button" title={t === "eraser" ? "Radierer" : "Lasso"} aria-label={t === "eraser" ? "Radierer" : "Lasso"} aria-pressed={tool === t} onClick={() => { setFocusMenu(null); pickTool(t); }}>{toolIcon(t)}</button>)}
           {canEdit && !focusMini && <span className="xnts-focusbar__wrap">
             <button type="button" aria-expanded={focusMenu === "line"} aria-pressed={tool === "line"} title="Linie/Pfeil" aria-label="Linie/Pfeil" onClick={() => setFocusMenu(focusMenu === "line" ? null : "line")}>{lineIcon(lineToolStyle)}</button>
-            {focusMenu === "line" && <div className="xnts-pop" role="menu" aria-label="Linien- und Pfeilart">
+            {focusMenu === "line" && <Layer className="xnts-layer__box--focus"><div className="xnts-pop" role="menu" aria-label="Linien- und Pfeilart">
               <strong>Linien- und Pfeilart</strong>
-              <div className="xnts-pop__lines">{LINE_STYLES.map((l) => <button key={l.id} type="button" aria-pressed={tool === "line" && lineToolStyle === l.id} title={l.title} aria-label={l.title} onClick={() => { setLineToolStyle(l.id); setTool("line"); setFocusMenu(null); }}>{lineIcon(l.id, "#191620")}</button>)}</div>
-            </div>}
+              <div className="xnts-pop__lines">{LINE_STYLES.map((l) => <button key={l.id} type="button" aria-pressed={tool === "line" && lineToolStyle === l.id} title={l.title} aria-label={l.title} onClick={() => { setLineToolStyle(l.id); setTool("line"); setFocusMenu(null); }}>{lineIcon(l.id)}</button>)}</div>
+            </div></Layer>}
           </span>}
           {canEdit && !focusMini && <i aria-hidden="true" />}
           {canEdit && !focusMini && focusSlots.map((c, i) => { const on = color === c, key = `focus${i}`;

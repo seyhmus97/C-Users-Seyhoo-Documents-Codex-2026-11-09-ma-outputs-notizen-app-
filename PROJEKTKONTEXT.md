@@ -59,6 +59,15 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.32 (17.12.2026, Leiste mittig, Fenster immer vorn, Glas-Regler – freigegebene Vorlage vom 17.12.)
+
+- **Fenster immer vorn:** Einstellungen/Darstellung, „…“-Menüs, Stift-, Farb-, Linienart-, Import- und Seitenfenster liegen in einer gemeinsamen obersten Ebene direkt unter `<body>` (`src/Layer.tsx`, `#xnts-layer`). Feste Reihenfolge: Inhalt < Leiste < Menü/Fenster < Dialog < Hinweis. Ordner, Notizen und Handschrift verdecken keine Fenster mehr.
+- **Fenster-Farben aus einem Satz** je Thema (`--g-pop-*`); in Graphit sind Fenster dunkel. Nicht gewählte Optionen (Notiz/Zeichnen, Strichstärken) sind lesbar.
+- **Ruhezustand** der Leiste greift nicht, solange ein Fenster offen ist.
+- **Leiste mittig:** links Menü, in der Bildschirmmitte die Werkzeuge (auch ausgeklappt), rechts Rückgängig/Wiederholen, Zoom, Titel, Mikrofon (Raster `1fr auto 1fr`). Reicht der Platz nicht, weicht die Gruppe aus, nichts überlappt. Kompakt zeigt die Optionen erst ab 1600 px in der Zeile, sonst mittig in der zweiten Zeile.
+- **Stifte und Farben:** größere, ganz sichtbare Stifte mit heller (Graphit) bzw. dunkler Kontur, gewählter Stift steht höher mit Akzentmarke; Farbkreise mit Rand, gewählte mit Akzentring; „+“ als klarer Knopf.
+- **Glas:** getönte Grundfläche + Weichzeichner; Einstellungen › Darstellung › Glas mit „Deckkraft der Leisten“ (55–100 %) und „Liquid-Glass-Effekt“ (aus–stark), gespeichert unter `xnts-glass-alpha`/`xnts-glass-fx`. Fenster mit Text bleiben ≥ 90 % deckend; ohne Weichzeichner, Effekt „aus“ oder „Transparenz reduzieren“ deckend.
+
 ### Version 1.0.31 (Dezember 2026, Glas-Design, Neue Notiz, Anker, Zuschneiden, DIN-Linien – freigegebene Vorlage vom 16./17.12.)
 
 - **Glas-Design statt Ocker/Gelb:** Themen Klar · Graphit (dunkel, folgt dem Hell/Dunkel-Schalter) · Perlmutt · Gold und eine Akzentfarbe (Auto oder 7 Farben) unter Einstellungen › Darstellung bzw. Startseite › Zahnrad. Gilt für Start, Bibliothek und Notiz (`src/look.ts`, `src/LookPicker.tsx`, `<html data-look>` + `--g-accent`; CSS-Block „XNTS Glas-Design“ am Ende von `src/style.css`). Eigene Speicherschlüssel `xnts-look`, `xnts-accent`, `xnts-bar-layout`. **Das Papier bleibt in jedem Thema hell und unverändert.**

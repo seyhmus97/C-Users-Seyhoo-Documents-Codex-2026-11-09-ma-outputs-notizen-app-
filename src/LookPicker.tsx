@@ -1,4 +1,4 @@
-import { ACCENTS, LOOKS, accentFor, effectiveLook, setAccent, setBarLayout, setLightLook, useLookState, type Look } from "./look";
+import { ACCENTS, LOOKS, accentFor, effectiveLook, setAccent, setBarLayout, setGlassAlpha, setGlassFx, setLightLook, useLookState, type Look } from "./look";
 
 /** Einstellungen › Darstellung: Thema, Akzentfarbe und (in der Notiz) die Leistenform. Gilt sofort für die ganze App. */
 export default function LookPicker({ dark, onDark, showLayout = true }: { dark: boolean; onDark: (dark: boolean) => void; showLayout?: boolean }) {
@@ -33,6 +33,14 @@ export default function LookPicker({ dark, onDark, showLayout = true }: { dark: 
         <button type="button" role="radio" aria-checked={st.layout === "standard"} onClick={() => setBarLayout("standard")}><b>Standard</b><small>Optionen in einer zweiten Zeile – das Papier rutscht nach unten</small></button>
       </div>
     </>}
+    <div className="xnts-look__label">Glas</div>
+    <label className="xnts-look__range"><span>Deckkraft der Leisten <b>{st.glassAlpha} %</b></span>
+      <input type="range" min={55} max={100} step={1} value={st.glassAlpha} onChange={(e) => setGlassAlpha(+e.target.value)} aria-valuetext={`${st.glassAlpha} Prozent`} />
+      <small><span>durchsichtig</span><span>deckend</span></small></label>
+    <label className="xnts-look__range"><span>Liquid-Glass-Effekt <b>{st.glassFx === 0 ? "aus" : `${st.glassFx} %`}</b></span>
+      <input type="range" min={0} max={100} step={1} value={st.glassFx} onChange={(e) => setGlassFx(+e.target.value)} aria-valuetext={st.glassFx === 0 ? "aus" : `${st.glassFx} Prozent`} />
+      <small><span>aus (flach)</span><span>stark</span></small></label>
+    <p className="xnts-look__note">Fenster mit Text bleiben mindestens 90 % deckend. Ist auf dem iPad „Transparenz reduzieren“ an, sind alle Flächen deckend.</p>
     <p className="xnts-look__note">Das Papier bleibt in jedem Thema hell und unverändert. Gespeichert wird nur auf diesem Gerät.</p>
   </div>;
 }

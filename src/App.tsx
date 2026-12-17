@@ -7,6 +7,7 @@ import Tutorial, { openTutorial } from "./Tutorial";
 import { applyLook, useLookState } from "./look";
 import NewNoteDialog from "./NewNoteDialog";
 import LookPicker from "./LookPicker";
+import Layer from "./Layer";
 import { setPendingFormat } from "./pageFormat";
 
 const toB64 = (b: ArrayBuffer) => { let s = ""; const u = new Uint8Array(b); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
@@ -424,22 +425,22 @@ export default function App() {
           <button type="button" className="xnts-home__iconbtn" aria-haspopup="dialog" aria-expanded={lookOpen} onClick={() => { setLookOpen((v) => !v); setLibraryMenu(false); }} title="Darstellung: Thema und Akzentfarbe" aria-label="Darstellung">
             <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
           </button>
-          {lookOpen && <div className="notiz-library-more-menu xnts-home__menu xnts-home__look" role="dialog" aria-label="Darstellung" onKeyDown={(e) => { if (e.key === "Escape") setLookOpen(false); }}>
+          {lookOpen && <Layer><div className="notiz-library-more-menu xnts-home__menu xnts-home__look" role="dialog" aria-label="Darstellung" onKeyDown={(e) => { if (e.key === "Escape") setLookOpen(false); }}>
             <strong>Darstellung</strong>
             <LookPicker dark={darkMode} onDark={(d) => setTheme(d ? "dark" : "light")} />
-          </div>}
+          </div></Layer>}
         </div>
         <button type="button" className="xnts-home__new" onClick={() => { setNewNote({ parent: homeFolder ?? null }); setLibraryMenu(false); setLookOpen(false); }}>＋ Neu</button>
         <div className="notiz-library-more-wrap">
           <button type="button" className="xnts-home__iconbtn" aria-haspopup="menu" aria-expanded={libraryMenu} onClick={() => setLibraryMenu((v) => !v)} title="Mehr" aria-label="Mehr">⋯</button>
-          {libraryMenu && <div className="notiz-library-more-menu xnts-home__menu" role="menu" onKeyDown={(e) => { if (e.key === "Escape") setLibraryMenu(false); }}>
+          {libraryMenu && <Layer><div className="notiz-library-more-menu xnts-home__menu" role="menu" onKeyDown={(e) => { if (e.key === "Escape") setLibraryMenu(false); }}>
             <button role="menuitem" onClick={() => { setLibraryMenu(false); backup(); }}>Backup speichern</button>
             <button role="menuitem" onClick={() => { setLibraryMenu(false); restoreInput.current?.click(); }}>Backup laden</button>
             <button role="menuitem" onClick={() => { setLibraryMenu(false); openTutorial("overview"); }}>Hilfe · Visuelle Anleitungen</button>
             <button role="menuitem" onClick={() => { setLibraryMenu(false); setTheme(darkMode ? "light" : "dark"); }}>{darkMode ? "Helles Design" : "Dunkles Design"}</button>
             <button role="menuitem" onClick={() => { setLibraryMenu(false); setClassic(true); setHome(false); setLib(true); }}>Klassische Bibliothek verwenden</button>
             {installPrompt && <button role="menuitem" onClick={() => { setLibraryMenu(false); installApp(); }}>XNTS installieren</button>}
-          </div>}
+          </div></Layer>}
         </div>
       </header>
       <div className="xnts-home__scroll">
@@ -534,13 +535,13 @@ export default function App() {
             </div>
             <div className="notiz-library-more-wrap">
               <button className="notiz-library-more" aria-haspopup="menu" aria-expanded={libraryMenu} onClick={() => setLibraryMenu((v) => !v)}>⋯ <span>Mehr</span></button>
-              {libraryMenu && <div className="notiz-library-more-menu" role="menu" onKeyDown={(e) => { if (e.key === "Escape") setLibraryMenu(false); }}>
+              {libraryMenu && <Layer><div className="notiz-library-more-menu" role="menu" onKeyDown={(e) => { if (e.key === "Escape") setLibraryMenu(false); }}>
                 <button role="menuitem" onClick={() => { setLibraryMenu(false); backup(); }}>Backup speichern</button>
                 <button role="menuitem" onClick={() => { setLibraryMenu(false); restoreInput.current?.click(); }}>Backup laden</button>
                 <button role="menuitem" onClick={() => { setLibraryMenu(false); openTutorial("overview"); }}>Hilfe · Visuelle Anleitungen</button>
                 <button role="menuitem" onClick={() => { setLibraryMenu(false); setClassic(false); setHome(true); }}>Startbildschirm verwenden</button>
                 {installPrompt && <button role="menuitem" onClick={() => { setLibraryMenu(false); installApp(); }}>XNTS installieren</button>}
-              </div>}
+              </div></Layer>}
             </div>
             {moving && (
               <div className="notiz-library-move-notice" role="status">
