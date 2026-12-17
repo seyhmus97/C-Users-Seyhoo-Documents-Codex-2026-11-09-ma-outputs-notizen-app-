@@ -59,6 +59,22 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.36 (18.12.2026, Scanner, Diktat, Aufnahmen, Papierformate) – vom Projektinhaber direkt beauftragt
+
+- **Dokument scannen** (Import-Menü): Kamera oder mehrere Fotos aus der Galerie, z. B. Ausweis vorne und hinten. Die App findet die Ränder selbst; die vier Ecken lassen sich mit dem Finger nachziehen. Das Bild wird entzerrt (gerade gerückt).
+- **Größe wählbar:** Ausweis/Karte (85,6 × 54 mm), Visitenkarte, Reisepass, A6, A5, A4, US Letter oder Frei. Die App schlägt eine passende Größe vor. Eingefügt wird in echter Größe, also wie ein Bild, das sich danach weiter skalieren lässt.
+- **Seite frei wählbar** („Auf Seite“). Mehrere Teile kommen untereinander auf dieselbe Seite und sind danach gemeinsam ausgewählt.
+- **Bildmodus:**
+  - Farbe: Farben und Fotos bleiben erhalten, Schatten werden nur gemildert.
+  - Dokument: Schatten verschwinden, das Papier wird weiß.
+  - Grau.
+- **Weitere Scan-Funktionen:** Drehen, Vorschau in echter Größe und „Als PDF (A4) teilen“.
+- **Mikrofon-Knopf mit Auswahl:**
+  - **Diktat:** online über die Spracherkennung des Browsers (Apple bzw. Google), Deutsch. Gesprochene Befehle wie „Punkt“, „Komma“, „neue Zeile“ und „neuer Absatz“ werden umgesetzt. Der Text geht ins offene Textfeld oder in ein neues Textfeld in der Bildmitte. Ohne Internet oder ohne Erlaubnis erscheint eine verständliche Meldung.
+  - **Audioaufnahme:** wie bisher lokal gespeichert, jetzt zusätzlich der Seite zugeordnet. Die Aufnahme erscheint in der Seitenliste unter ihrer Seite mit ▶ zum Abspielen. Mit der Notiz wird auch die Aufnahme gelöscht.
+- **Neue Papierformate:** Karteikarte A7, Karteikarte A6, Karte 5×8″, B5 und US Legal, zusätzlich zu A5, A4, A3, Letter und Endlos.
+- **Nicht so:** Der Scan wird nicht in die Cloud geschickt, und es gibt keine Texterkennung (OCR). Das Diktat ist nicht offline und kein eigener Server: Ohne Internet funktioniert es nicht.
+
 ### Version 1.0.35 (17.12.2026, Marker, Wurzel, Bildteile, Formel → Graph, Geometrie) – vom Projektinhaber direkt beauftragt
 
 - **Textmarker:** runde Enden und Verbindungen, Antippen = runder Punkt in voller Breite. Der Kritzelradierer reagiert nur noch auf Stifte, nie auf den Marker.

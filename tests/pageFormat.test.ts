@@ -25,3 +25,9 @@ test("isFormat lehnt Unsinn ab", () => {
   assert.equal(isFormat({ size: "B9", orient: "hoch" }), false);
   assert.equal(isFormat(null), false);
 });
+
+import { pageHeightUnits as PH, exportScale as ES } from "../src/pageFormat.ts";
+test("Karteikarten und weitere Formate", () => {
+  assert.equal(PH({ size: "A6", orient: "hoch" }), Math.round(794 * 148 / 105)); assert.equal(PH({ size: "A7", orient: "quer" }), Math.round(794 * 74 / 105));
+  assert.ok(Math.abs(ES({ size: "Karte5x8", orient: "quer" }) - 203.2 / 210) < 1e-9); assert.equal(PH({ size: "Legal", orient: "hoch" }), Math.round(794 * 355.6 / 215.9));
+});

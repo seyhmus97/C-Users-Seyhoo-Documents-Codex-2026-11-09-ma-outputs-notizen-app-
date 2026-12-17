@@ -28,11 +28,12 @@ import { formulaPts, looksLikeLetter, recognizeFormula, recognizeRoot, recognize
 import { canMerge, cropOf, mergeBlocks, MIN_PART, partOf, splitBlocks, suggestSplit, type Crop } from "./pageSplit";
 import { haloShadow, inkHalo, type InkMode } from "./inkContrast";
 import GeoObject from "./GeoObject";
+import ScanDialog, { ScanIcon, type ScanResult } from "./ScanDialog";
 import { drawGeo, geoBounds, guessGeo, newSolid, type GeoData, type Sketch } from "./geometry";
 import { pickPart, polyTouchesRect } from "./imageEdit";
 import { layoutFormula, pretty, readFormula, sampleOf, splitEquation, type InkSymbol, type Sample } from "./mathInk";
 import { scribbleCovers, scribbleCoversRect, scribbleInfo, shouldAttemptScribbleErase } from "./scribble";
-import { exportScale, isFormat, pageHeightUnits, takePendingFormat, type PageFormat } from "./pageFormat";
+import { exportScale, isFormat, pageHeightUnits, SIZES, takePendingFormat, type PageFormat } from "./pageFormat";
 import { useLookState } from "./look";
 import LookPicker from "./LookPicker";
 import Layer from "./Layer";
@@ -76,7 +77,7 @@ type ImgCrop = { x: number; y: number; w: number; h: number }; // tint: Bild ein
 /** Notizzettel: verschiebbar, einklappbar, eigene Farbe; x/y relativ zum Block wie Striche */
 type Sticky = { id: string; blockId: string; x: number; y: number; w: number; text: string; color: string; folded?: boolean; geo?: GeoData }; // geo: Geometrie-Objekt (Körper/Figur), x/y = Mittelpunkt
 /** Audioaufnahme zur Notiz; die Tondaten liegen in IndexedDB („audio:“+id) */
-type AudioClip = { id: string; name: string; at: number; dur: number; mime: string };
+type AudioClip = { id: string; name: string; at: number; dur: number; mime: string; blockId?: string }; // blockId: Seite, auf der man beim Aufnehmen war (Anzeige in der Seitenliste)
 type Snap = { strokes: Stroke[]; blocks: Block[]; texts: TextField[]; images: ImageItem[]; stickies?: Sticky[] };
 type XF = { px: number; py: number; s: number; rot: number }; // Live-Transformation: Pivot, Skalierung, Winkel
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -781,6 +782,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const [functionRows, setFunctionRows] = useState<{ expr: string; d: boolean; i: boolean }[]>([{ expr: "x^2", d: false, i: false }]);
   const [functionAnchor, setFunctionAnchor] = useState<{ x: number; y: number } | null>(null);
   const [functionMenuOpen, setFunctionMenuOpen] = useState(false);
+  const [scanOpen, setScanOpen] = useState(false);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   // Glas-Leiste: ☰-Menü, weitere Werkzeuge und Zoom klappen in der Zeile auf; Kompakt zeigt die Werkzeug-Optionen direkt in der Zeile
   const { layout: barLayout } = useLookState();
@@ -2558,6 +2560,48 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   useEffect(() => () => { recorder.current?.stop(); }, []);
   useEffect(() => () => { if (audioUrl) URL.revokeObjectURL(audioUrl.url); }, [audioUrl]);
   const fmtDur = (sec: number) => { const s = Math.max(0, Math.round(sec)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+  const recPage = useRef<string | null>(null);
+  /* ───── Diktat: Spracherkennung des Browsers (Safari: Apple, Chrome: Google) schreibt live in ein Textfeld ───── */
+  const [micMenu, setMicMenu] = useState(false);
+  const [dictating, setDictating] = useState(false);
+  const dictation = useRef<{ rec: { stop: () => void; abort: () => void }; tf: string; base: string; done: string; on: boolean } | null>(null);
+  const SPOKEN: [RegExp, string][] = [[/\s*neuer absatz\s*/gi, "\n\n"], [/\s*neue zeile\s*/gi, "\n"], [/\s*(?:punkt)\b/gi, "."], [/\s*komma\b/gi, ","], [/\s*fragezeichen\b/gi, "?"], [/\s*ausrufezeichen\b/gi, "!"], [/\s*doppelpunkt\b/gi, ":"], [/\s*semikolon\b/gi, ";"], [/\s*bindestrich\b/gi, "-"]];
+  const spoken = (t: string) => { let x = t; for (const [re, v] of SPOKEN) x = x.replace(re, v); return x.replace(/([.!?:]\s+|\n)([a-zäöü])/g, (_, a: string, b: string) => a + b.toUpperCase()); };
+  const stopDictation = () => { const d = dictation.current; if (!d) return; d.on = false; try { d.rec.stop(); } catch { /* schon beendet */ } dictation.current = null; setDictating(false); finishText(); flash("Diktat beendet · Text bleibt bearbeitbar"); };
+  const startDictation = () => {
+    setMicMenu(false);
+    type Rec = { lang: string; continuous: boolean; interimResults: boolean; start: () => void; stop: () => void; abort: () => void; onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null; onend: (() => void) | null; onerror: ((e: { error: string }) => void) | null };
+    const W = window as unknown as { SpeechRecognition?: new () => Rec; webkitSpeechRecognition?: new () => Rec }, Ctor = W.SpeechRecognition ?? W.webkitSpeechRecognition;
+    if (!Ctor) { flash("Diktat gibt es in diesem Browser nicht – bitte Safari (iPad/Mac) oder Chrome/Edge verwenden"); return; }
+    // Ziel: gerade bearbeitetes Textfeld, sonst ein neues in der Bildmitte
+    const act = document.activeElement instanceof HTMLTextAreaElement && document.activeElement.id.startsWith("tf-") ? document.activeElement.id.slice(3) : null;
+    let tfId = act && textFields.current.some((t) => t.id === act) ? act : null;
+    textBefore.current = snap();
+    if (!tfId) {
+      const c = viewCenterDoc(), b = blockAt(c.y), id = uid();
+      textFields.current = [...textFields.current, { id, blockId: b.id, text: "", x: clamp(c.x - 180, 8, PAGE_W - 368), y: c.y - (topsRef.current[b.id] ?? 0) - 20, width: 360, height: 28, fontSize: textSize, color, ...artFlag }];
+      tfId = id; bump();
+    }
+    const base = textFields.current.find((t) => t.id === tfId)?.text ?? "", rec = new Ctor();
+    rec.lang = navigator.language?.startsWith("de") ? navigator.language : "de-DE"; rec.continuous = true; rec.interimResults = true;
+    const d = { rec, tf: tfId, base: base && !/\s$/.test(base) ? base + " " : base, done: "", on: true };
+    dictation.current = d;
+    rec.onresult = (e) => {
+      // Immer alle Ergebnisse dieser Sitzung neu zusammensetzen (Safari meldet resultIndex nicht zuverlässig)
+      let fin = "", live = "";
+      for (let i = 0; i < e.results.length; i++) { const r0 = e.results[i], t = r0[0].transcript.trim(); if (!t) continue; if (r0.isFinal) fin += (fin ? " " : "") + t; else live += (live ? " " : "") + t; }
+      const cap = (x: string) => x.replace(/^./, (c) => (d.base.trim() && !/[.!?\n]\s*$/.test(d.base) ? c : c.toUpperCase()));
+      d.done = fin ? spoken(cap(fin)) : "";
+      const shown = spoken(cap((fin + (fin && live ? " " : "") + live).trim()));
+      const text = (d.base + shown).replace(/ +([\n.,!?:;])/g, "$1");
+      editText(d.tf, { text, height: Math.max(28, (text.split("\n").length) * textSize * 1.4 + 8) });
+    };
+    rec.onerror = (e) => { if (e.error === "not-allowed" || e.error === "service-not-allowed") { flash("Kein Zugriff auf Mikrofon oder Spracherkennung – bitte in den Einstellungen erlauben"); stopDictation(); } else if (e.error === "network") { flash("Diktat braucht Internet (Spracherkennung von Apple bzw. Google)"); stopDictation(); } };
+    rec.onend = () => { if (d.on) { d.base = d.base + d.done + (d.done ? " " : ""); d.done = ""; try { rec.start(); } catch { stopDictation(); } } }; // Safari beendet nach Pausen von selbst
+    try { rec.start(); setDictating(true); setTool("text"); flash("Diktat läuft · sprich frei, „Punkt“, „Komma“, „neuer Absatz“ · Mikrofon antippen zum Beenden"); }
+    catch { dictation.current = null; flash("Diktat konnte nicht starten"); }
+  };
+  useEffect(() => () => { const d = dictation.current; if (d) { d.on = false; try { d.rec.abort(); } catch { /* egal */ } } }, []);
   const toggleRecording = async () => {
     if (recorder.current) { recorder.current.stop(); return; }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") { flash("Audioaufnahme wird auf diesem Gerät bzw. in diesem Browser nicht unterstützt"); return; }
@@ -2571,11 +2615,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         stream.getTracks().forEach((t) => t.stop()); recorder.current = null; setRec(null);
         const blob = new Blob(recChunks.current, { type: mr.mimeType || mime || "audio/webm" });
         if (!blob.size) return;
-        const clip: AudioClip = { id: uid(), name: `Aufnahme ${new Date(start).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}`, at: start, dur: Math.round((Date.now() - start) / 1000), mime: blob.type };
+        const clip: AudioClip = { ...(recPage.current ? { blockId: recPage.current } : {}), id: uid(), name: `Aufnahme ${new Date(start).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}`, at: start, dur: Math.round((Date.now() - start) / 1000), mime: blob.type };
         try { await kvSet("audio:" + clip.id, blob); audioRef.current = [...audioRef.current, clip]; setAudioClips(audioRef.current); markDirty(); flash("Aufnahme gespeichert · lokal auf diesem Gerät"); }
         catch (err) { flash(isQuotaError(err) ? "Speicher voll – Aufnahme nicht gespeichert" : "Aufnahme konnte nicht gespeichert werden"); }
       };
-      mr.start(1000); recorder.current = mr; setRec({ start }); setRecNow(start); setAudioOpen(false);
+      recPage.current = activeBlock; mr.start(1000); recorder.current = mr; setRec({ start }); setRecNow(start); setAudioOpen(false);
       flash("Aufnahme läuft · Mikrofon erneut antippen zum Beenden");
     } catch { flash("Kein Zugriff auf das Mikrofon – bitte in den Geräte- bzw. Browsereinstellungen erlauben"); }
   };
@@ -3445,6 +3489,26 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       flash("Bild eingefügt · mit dem Lasso verschieben, an der Ecke skalieren, ✕ entfernt es");
     }
     pushHist(s0); bump(); schedule();
+  };
+  /** Gescannte Teile in echter Größe untereinander, linksbündig auf die gewählte Seite (1 mm = 794/210 Einheiten). Danach gemeinsam ausgewählt. */
+  const insertScans = async (items: ScanResult[], pageId: string) => {
+    const MM = PAGE_W / 210, b = blocksRef.current.find((x) => x.id === pageId) ?? blocksRef.current[0], s0 = snap(), urls: Record<string, string> = {}, out: ImageItem[] = [];
+    try {
+      const top = topsRef.current[b.id] ?? 0, vis = b.id === activeBlock ? Math.max(0, viewCenterDoc().y - top - 200) : 0;
+      let y = Math.max(10 * MM, Math.min(vis, b.height - 40));
+      for (const it of items) {
+        const assetId = uid(); await kvSet("img:" + assetId, it.blob); urls[assetId] = URL.createObjectURL(it.blob);
+        const w = Math.min(it.wMm * MM, PAGE_W - 20 * MM), h = (w * it.hMm) / it.wMm;
+        out.push({ id: uid(), blockId: b.id, assetId, x: 10 * MM, y, w, h }); y += h + 6 * MM; growTail(top + y);
+      }
+    } catch (err) { flash(isQuotaError(err) ? "Der Gerätespeicher ist voll – Scan nicht eingefügt" : "Scan konnte nicht eingefügt werden"); return; }
+    setImgUrls((u) => ({ ...u, ...urls }));
+    imagesRef.current = [...imagesRef.current, ...out];
+    setScanOpen(false); setTool("lasso");
+    if (out.length === 1) setSelImg(out[0].id); else { sel.current = new Set(out.map((q) => q.id)); setSelImg(null); }
+    pushHist(s0); bump(); schedule();
+    scRef.current?.scrollTo({ top: Math.max(0, ((topsRef.current[b.id] ?? 0) + out[0].y - 60) * zoomRef.current), behavior: "smooth" });
+    flash(out.length > 1 ? `${out.length} Teile in echter Größe eingefügt · gemeinsam verschieben oder an den Ecken skalieren` : "Scan in echter Größe eingefügt · verschieben oder an den Ecken skalieren");
   };
   /** Safari ließ nach dem Löschen Reste der Knöpfe stehen, die über den Bildrand hinausragen: die ganze Ebene einmal neu malen lassen. */
   const repaintLayer = () => requestAnimationFrame(() => { const el = zoomLayerRef.current; if (!el || liveView.current) return; el.style.opacity = "0.999"; requestAnimationFrame(() => { el.style.opacity = ""; }); });
@@ -4695,11 +4759,17 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           <i className={"xnts-bar__dot" + (/Gespeichert|Exportiert|Druck/.test(saved) ? " is-ok" : /fehl|voll|NICHT|nicht/.test(saved) ? " is-bad" : " is-busy")} aria-hidden="true" />
           <span className="notiz-toolbar__saved xnts-bar__saved">{saved}</span>
         </span>
-          {canEdit && <span className="xnts-ctx__slotwrap xnts-rec">
-            <button type="button" className={"xnts-tools__btn xnts-tools__solo" + (rec ? " is-recording" : "")} aria-pressed={!!rec} onClick={() => void toggleRecording()} title={rec ? "Aufnahme beenden" : "Audio zur Notiz aufnehmen"} aria-label={rec ? "Aufnahme beenden" : "Audio aufnehmen"}>
+          {canEdit && <span className={"xnts-ctx__slotwrap xnts-rec" + (dictating ? " is-dictating" : "")}>
+            <button type="button" className={"xnts-tools__btn xnts-tools__solo" + (rec ? " is-recording" : "")} aria-pressed={!!rec || dictating} aria-haspopup={!rec && !dictating ? "menu" : undefined} aria-expanded={micMenu}
+              onClick={() => { if (rec) void toggleRecording(); else if (dictating) stopDictation(); else { setMicMenu((v) => !v); setAudioOpen(false); } }} title={rec ? "Aufnahme beenden" : dictating ? "Diktat beenden" : "Diktat oder Audioaufnahme"} aria-label={rec ? "Aufnahme beenden" : dictating ? "Diktat beenden" : "Mikrofon: Diktat oder Audioaufnahme"}>
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
               {rec && <span className="xnts-rec__time"><i aria-hidden="true" />{fmtDur((recNow - rec.start) / 1000)}</span>}
             </button>
+            {micMenu && <Layer><div className="xnts-pop xnts-pop--audio xnts-pop--menu xnts-mic-menu" role="menu" aria-label="Mikrofon" onPointerDown={(e) => e.stopPropagation()}>
+              <strong>Mikrofon</strong>
+              <button type="button" role="menuitem" className="xnts-pop__row" onClick={startDictation}><b>🗣 Diktat</b><small>Gesprochenes wird live zu Text · online (Spracherkennung von Apple bzw. Google)</small></button>
+              <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setMicMenu(false); void toggleRecording(); }}><b>⏺ Audioaufnahme</b><small>wird mit dieser Notiz lokal gespeichert und mit ihr gelöscht</small></button>
+            </div></Layer>}
             {audioClips.length > 0 && !rec && <button type="button" className="xnts-rec__count" aria-expanded={audioOpen} onClick={() => setAudioOpen((v) => !v)} title="Aufnahmen dieser Notiz" aria-label={`${audioClips.length} Aufnahmen anzeigen`}>{audioClips.length}</button>}
             {audioOpen && <Layer><div className="xnts-pop xnts-pop--audio" role="dialog" aria-label="Aufnahmen" onPointerDown={(e) => e.stopPropagation()}>
               <strong>Aufnahmen · lokal gespeichert</strong>
@@ -4751,6 +4821,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                   <strong>Importieren</strong>
                   <label className="xnts-pop__row" role="menuitem"><b>📄 Dokument / PDF importieren</b><small>PDF, Word (.docx), PowerPoint (.pptx), .txt, .md</small>
                     <input type="file" accept={IMPORT_ACCEPT} hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void importDocument(f); e.target.value = ""; setColorMenu(null); setFunctionMenuOpen(false); }} /></label>
+                  <button type="button" className="xnts-pop__row" role="menuitem" onClick={() => { setColorMenu(null); setFunctionMenuOpen(false); setScanOpen(true); }}><b><ScanIcon /> Dokument scannen</b><small>Ausweis, Beleg, Blatt – zuschneiden, entzerren, echte Größe</small></button>
                   <label className="xnts-pop__row" role="menuitem"><b>🖼 Bild aus Galerie einfügen</b><small>JPG, PNG, WebP, HEIC</small>
                     <input type="file" accept={IMAGE_ACCEPT} multiple hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; if (f.length) setPendingImages(f); e.target.value = ""; setColorMenu(null); setFunctionMenuOpen(false); }} /></label>
                   <label className="xnts-pop__row" role="menuitem"><b>📷 Foto aufnehmen</b><small>Kamera des Geräts (am PC: Dateiauswahl)</small>
@@ -4821,6 +4892,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                     </button>
                     {canEdit && <button className="notiz-page-sidebar__act" onClick={() => resetGap(b)} aria-label={`Notizplatz unter Seite ${pdfPageLabel(b)} entfernen`} title="Leeren Platz entfernen (Notizen darin bleiben erhalten)">✕</button>}
                   </div>}
+                  {audioClips.filter((c) => c.blockId === b.id).map((c) => <div key={c.id} className="notiz-page-sidebar__audio">
+                    <button type="button" onClick={() => (audioUrl?.id === c.id ? setAudioUrl(null) : void playClip(c))} aria-label={audioUrl?.id === c.id ? `${c.name} schließen` : `${c.name} abspielen`} title="Aufnahme dieser Seite">{audioUrl?.id === c.id ? "■" : "▶"}</button>
+                    {audioUrl?.id === c.id && !audioOpen ? <audio key={audioUrl.id} src={audioUrl.url} controls autoPlay /> : <span>🎙 {c.name.replace("Aufnahme ", "")} · {fmtDur(c.dur)}</span>}
+                  </div>)}
                   {canEdit && on && !last && !pdfDeleteMode && <div className="notiz-page-sidebar__move">
                     <button disabled={i === 0} onClick={() => moveBlock(i, i - 1)} aria-label="Seite nach oben verschieben" title="Seite nach oben verschieben">▲</button>
                     <button disabled={i >= blocks.length - 2} onClick={() => moveBlock(i, i + 1)} aria-label="Seite nach unten verschieben" title="Seite nach unten verschieben">▼</button>
@@ -5011,7 +5086,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               {spacePreview && <div className="xnts-space-preview" style={{ top: spacePreview.top, height: Math.max(2, spacePreview.h) }}><span>＋ {Math.round(spacePreview.h)} px Platz</span></div>}
               {pageMarkers && pageBreaks.map((y) => (
                 <div key={"a4-" + y} className="xnts-a4-break" aria-hidden="true" style={{ top: y, "--a4-line": `${Math.max(1, 1.5 / zoom)}px`, "--a4-s": `${1 / Math.min(1, zoom)}` } as React.CSSProperties}>
-                  <span>{fmt ? `${fmt.size === "Letter" ? "Letter" : fmt.size}${fmt.orient === "quer" ? " quer" : ""}` : "A4"} · neue Druckseite</span>
+                  <span>{fmt ? `${(SIZES.find((z) => z.id === fmt.size)?.label ?? fmt.size).replace("DIN ", "")}${fmt.orient === "quer" ? " quer" : ""}` : "A4"} · neue Druckseite</span>
                 </div>
               ))}
             </div>
@@ -5281,6 +5356,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             </div>
           </form>
         </div>); })()}
+      {scanOpen && <ScanDialog page={activeBlock ?? blocks[0]?.id} onClose={() => setScanOpen(false)} onInsert={insertScans}
+        pages={(() => { let n = 0; return blocks.map((b, i) => ({ id: b.id, label: b.kind === "pdf" ? `PDF-Seite ${pdfPageLabel(b)}` : i === blocks.length - 1 ? "Freier Bereich (Ende)" : `Notizblatt ${++n}` })); })()} />}
       {pendingImages && <ImagePlaceDialog count={pendingImages.length} onCancel={() => setPendingImages(null)} onChoose={(asPage) => { const f = pendingImages; setPendingImages(null); void insertImages(f, asPage); }} />}
     </div>
   );

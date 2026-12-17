@@ -2753,3 +2753,30 @@ html[data-look] .xnts-home__look { max-height: calc(100dvh - 110px); overflow-y:
 /* eigene Ebene je Knopf: verschwindet der Knopf, verschwindet auch sein Bild vollständig (Safari ließ ein halbes rotes ✕ stehen) */
 .xnts-img__del, .xnts-img__handle, .xnts-img__edge { will-change: transform; }
 .xnts-img.is-selected { isolation: isolate; }
+
+/* ───────── 1.0.36: Scanner, Diktat, Aufnahmen in der Seitenliste ───────── */
+.xnts-scan { width: min(980px, 100%); overflow: auto; }
+.xnts-scan .xnts-psd__btn { display: inline-flex; align-items: center; gap: 6px; }
+.xnts-scan__add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.xnts-scan__add small { flex: 1 1 220px; opacity: .75; }
+.xnts-scan__thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
+.xnts-scan__thumb { display: inline-flex; border: 1.5px solid rgb(25 22 32 / 20%); border-radius: 9px; overflow: hidden; }
+.xnts-scan__thumb.is-on { border-color: var(--xnts-violet); }
+.xnts-scan__thumb button { min-height: 34px; padding: 0 10px; border: 0; background: transparent; color: inherit; font-weight: 700; cursor: pointer; }
+.xnts-scan__thumb.is-on button:first-child { background: var(--xnts-violet); color: #fff; }
+.xnts-scan__work { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+.xnts-scan__img { flex: none; max-width: 100%; height: auto; border-radius: 8px; background: #111; }
+.xnts-scan__opts { display: grid; gap: 10px; flex: 1 1 240px; font-size: 13px; }
+.xnts-scan__opts label, .xnts-scan__target { display: grid; gap: 4px; font-weight: 700; font-size: 12px; }
+.xnts-scan__opts select, .xnts-scan__target select { min-height: 38px; padding: 0 8px; border: 1px solid rgb(25 22 32 / 25%); border-radius: 8px; background: #fff; color: #191620; font: 600 13px Inter, system-ui, sans-serif; }
+.xnts-scan__seg { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: rgb(118 118 128 / 14%); }
+.xnts-scan__seg button { flex: 1; min-height: 34px; border: 0; border-radius: 8px; background: transparent; color: inherit; font-weight: 700; cursor: pointer; }
+.xnts-scan__seg button[aria-checked="true"] { background: #fff; color: #191620; box-shadow: 0 1px 3px rgb(0 0 0 / 15%); }
+.xnts-scan__preview { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px; border-radius: 8px; background: #fff; box-shadow: inset 0 0 0 1px rgb(25 22 32 / 12%); overflow: auto; max-height: 320px; }
+.xnts-scan__preview img { max-width: 100%; box-shadow: 0 1px 4px rgb(0 0 0 / 25%); }
+.xnts-mic-menu { display: grid; gap: 4px; min-width: 230px; }
+.xnts-rec.is-dictating .xnts-tools__btn { background: #dc2626; color: #fff; }
+.notiz-page-sidebar__audio { display: flex; align-items: center; gap: 6px; margin: 2px 0 2px 22px; padding: 3px 6px; border-radius: 8px; background: rgb(87 56 223 / 8%); font-size: 12px; }
+.notiz-page-sidebar__audio button { flex: none; width: 28px; height: 28px; border: 0; border-radius: 50%; background: var(--xnts-violet, #5738df); color: #fff; cursor: pointer; }
+.notiz-page-sidebar__audio span { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.notiz-page-sidebar__audio audio { width: 100%; height: 32px; }

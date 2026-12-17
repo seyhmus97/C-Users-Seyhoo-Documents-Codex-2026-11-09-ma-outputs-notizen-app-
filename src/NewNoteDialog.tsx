@@ -51,7 +51,7 @@ export default function NewNoteDialog({ onCancel, onCreate }: { onCancel: () => 
           <div className="xnts-newnote__chips">
             {templates.map((t) => <span key={t.id} className="xnts-newnote__tpl">
               <button type="button" aria-pressed={usedTpl === t.id} onClick={() => useTpl(t)} title={`${SIZES.find((s) => s.id === t.size)?.label} · ${t.orient} · ${PAPERS.find((p) => p.id === t.paper)?.label}`}>
-                <b>{t.name}</b><small>{t.size === "Endlos" ? "Endlos" : t.size} {t.size === "Endlos" ? "" : t.orient} · {PAPERS.find((p) => p.id === t.paper)?.label.toLowerCase()}</small>
+                <b>{t.name}</b><small>{SIZES.find((s) => s.id === t.size)?.label ?? t.size} {t.size === "Endlos" ? "" : t.orient} · {PAPERS.find((p) => p.id === t.paper)?.label.toLowerCase()}</small>
               </button>
               <button type="button" className="xnts-newnote__tpl-del" onClick={() => keepTemplates(templates.filter((x) => x.id !== t.id))} aria-label={`Vorlage „${t.name}“ entfernen`} title="Vorlage entfernen">×</button>
             </span>)}
