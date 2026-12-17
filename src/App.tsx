@@ -134,6 +134,14 @@ export default function App() {
     return () => media.removeEventListener?.("change", update);
   }, []);
   const lookState = useLookState();
+  // iPad, geteilter Bildschirm/Fenster: iPadOS legt oben links seine drei Fensterpunkte über die App → ☰ und Logo rücken daneben (data-windowed)
+  useEffect(() => {
+    const ipad = /iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    if (!ipad) return;
+    const on = () => { document.documentElement.dataset.windowed = [screen.width, screen.height].some((v) => Math.abs(v - window.innerWidth) < 3) ? "false" : "true"; };
+    on(); window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  }, []);
   useEffect(() => { applyLook(lookState, darkMode); }, [lookState, darkMode]);
   useEffect(() => {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";

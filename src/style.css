@@ -2574,7 +2574,7 @@ html[data-look] .notiz-workspace .notiz-toolbar.xnts-bar.xnts-bar,
 html[data-look] .notiz-workspace[data-theme] .xnts-topbar > .notiz-toolbar.xnts-bar.xnts-bar {
   padding: 0 !important; border: 0 !important; background: transparent !important; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; column-gap: 10px;
 }
-html[data-look] :is(.xnts-bar__nav, .xnts-bar__center, .xnts-bar__right, .xnts-subbar .xnts-ctx__inner) {
+html[data-look] :is(.xnts-bar__nav, .xnts-bar__menurow, .xnts-bar__center, .xnts-bar__right, .xnts-subbar .xnts-ctx__inner) {
   position: relative; border: 0 !important; border-radius: 26px; background: var(--g-glass) !important; color: var(--g-ink); pointer-events: auto;
   -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur);
   background-image: linear-gradient(180deg, color-mix(in srgb, #fff calc(var(--g-fx, .8) * var(--g-sheen)), transparent), transparent 46%, color-mix(in srgb, #fff calc(var(--g-fx, .8) * var(--g-sheen) * .5), transparent)) !important;
@@ -2583,21 +2583,31 @@ html[data-look] :is(.xnts-bar__nav, .xnts-bar__center, .xnts-bar__right, .xnts-s
     inset 0 -10px 16px -12px color-mix(in srgb, var(--g-rim-in) calc(var(--g-fx, .8) * 100%), transparent),
     inset 0 0 14px color-mix(in srgb, var(--g-rim-in) calc(var(--g-fx, .8) * 45%), transparent);
 }
-html[data-look] :is(.xnts-bar__nav, .xnts-bar__center, .xnts-bar__right, .xnts-subbar .xnts-ctx__inner)::before {
+html[data-look] :is(.xnts-bar__nav, .xnts-bar__menurow, .xnts-bar__center, .xnts-bar__right, .xnts-subbar .xnts-ctx__inner)::before {
   content: ""; position: absolute; inset: 0; z-index: 1; padding: 1.4px; border-radius: inherit; pointer-events: none;
   background: linear-gradient(150deg, var(--g-rim-hi), var(--g-rim-lo) 28%, var(--g-rim-lo) 68%, var(--g-rim-hi));
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
 }
-html[data-look] :is(.xnts-bar__nav, .xnts-bar__center, .xnts-bar__right) { height: 52px; padding: 0 6px; }
+html[data-look] :is(.xnts-bar__nav, .xnts-bar__menurow, .xnts-bar__center, .xnts-bar__right) { height: 52px; padding: 0 6px; }
 html[data-look] .xnts-bar__hist { gap: 0; padding: 0 0 0 4px; border-right: 0; border-left: 1px solid var(--g-line); }
 html[data-look] .notiz-toolbar .xnts-tools__btn { border-radius: 19px; }
 html[data-look] .notiz-toolbar .xnts-zoom { border-radius: 19px; }
 html[data-look] .xnts-subbar { padding-top: 8px; }
 html[data-look] .xnts-subbar .xnts-ctx__inner { border-radius: 24px; }
 
-/* ☰ öffnet eine eigene Zeile – das Papier rutscht nach unten, nichts klappt über das Blatt */
-html[data-look] .xnts-bar__menurow { gap: 4px; }
+/* ☰ offen: Menü oben neben ☰, Werkzeuge rutschen in die zweite Zeile – das Papier rutscht mit, nichts klappt über das Blatt */
+html[data-look] .notiz-workspace .notiz-toolbar.xnts-bar.xnts-bar[data-nav][data-layout] { height: auto; max-height: none; row-gap: 8px; }
+html[data-look] .notiz-toolbar[data-nav] :is(.xnts-bar__nav, .xnts-bar__menurow, .xnts-bar__right) { grid-row: 1; }
+html[data-look] .notiz-toolbar[data-nav] .xnts-bar__right { grid-column: 3; }
+html[data-look] .notiz-toolbar[data-nav] .xnts-bar__center { grid-row: 2; grid-column: 1 / -1; animation: xnts-tools-down .24s cubic-bezier(.2, .8, .3, 1); }
+html[data-look] .xnts-bar__center:empty { display: none; }
+html[data-look] .notiz-toolbar[data-nav] + .xnts-subbar { animation: xnts-tools-down .24s cubic-bezier(.2, .8, .3, 1); }
+html[data-look][data-windowed="true"] .notiz-toolbar .xnts-bar__nav { margin-left: 56px; }
+html[data-look][data-windowed="true"] .xnts-home__bar { padding-left: 66px; }
+@keyframes xnts-tools-down { from { transform: translateY(-60px); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) { html[data-look] .notiz-toolbar[data-nav] :is(.xnts-bar__center), html[data-look] .notiz-toolbar[data-nav] + .xnts-subbar { animation: none; } }
+html[data-look] .xnts-bar__menurow { display: flex; align-items: center; justify-self: center; gap: 4px; grid-column: 2; }
 html[data-look] .xnts-bar__menurow .xnts-bar__labeled { height: 42px; padding: 0 14px; gap: 8px; border-radius: 19px; font-size: 14px; color: var(--g-ink); }
 html[data-look] .xnts-bar__menurow .xnts-bar__labeled:hover { background: var(--g-chip); }
 html[data-look] .xnts-bar__menurow .xnts-bar__labeled[aria-pressed="true"] { background: var(--g-accent); color: #fff; }
@@ -2621,7 +2631,7 @@ html[data-look] .xnts-subbar .xnts-ctx__inner { min-height: 62px; padding: 0 14p
 html[data-look] .xnts-subbar .xnts-ctx__inner:has(.xnts-tray) { align-items: center; }
 html[data-look] .xnts-subbar .xnts-tray { align-self: flex-end; }
 html[data-look] .notiz-toolbar[data-layout="kompakt"] :is(.xnts-tools__btn) { min-width: 34px; height: 34px; padding: 0 5px; }
-html[data-look] .notiz-toolbar[data-layout="kompakt"] :is(.xnts-bar__nav, .xnts-bar__center, .xnts-bar__right) { height: 46px; padding: 0 5px; border-radius: 23px; }
+html[data-look] .notiz-toolbar[data-layout="kompakt"] :is(.xnts-bar__nav, .xnts-bar__menurow, .xnts-bar__center, .xnts-bar__right) { height: 46px; padding: 0 5px; border-radius: 23px; }
 html[data-look] .notiz-workspace .notiz-toolbar.xnts-bar.xnts-bar[data-layout="kompakt"] { height: 46px; min-height: 46px; max-height: 46px; column-gap: 8px; }
 html[data-look] .notiz-toolbar[data-layout="kompakt"] .xnts-tools { gap: 0; }
 html[data-look] .notiz-toolbar[data-layout="kompakt"] .xnts-zoom .xnts-zoom__value { min-width: 48px !important; height: 34px; padding: 0 4px; }
@@ -2650,6 +2660,13 @@ html[data-look] .xnts-topbar[data-layout="kompakt"] .xnts-subbar .xnts-ctx__inne
 html[data-look] .xnts-topbar[data-layout="kompakt"] .xnts-subbar .xnts-tray__pen { width: 36px; height: 48px; clip-path: inset(0); }
 html[data-look] .xnts-topbar[data-layout="kompakt"] .xnts-subbar .xnts-tray__glyph { left: 1px; width: 34px; height: 53px; transform: translateY(13px); }
 html[data-look] .xnts-topbar[data-layout="kompakt"] .xnts-subbar .xnts-tray__pen[aria-pressed="true"] .xnts-tray__glyph { transform: translateY(5px); }
+
+/* Menü in schmalen Fenstern (geteilter Bildschirm) */
+@media (max-width: 800px) {
+  html[data-look] .xnts-bar__menurow .xnts-bar__labeled { gap: 5px; padding: 0 7px; font-size: 13px; }
+  html[data-look] .xnts-bar__menurow { gap: 0; }
+}
+@media (max-width: 660px) { html[data-look] .xnts-bar__menurow .xnts-bar__labeled span { display: none; } html[data-look] .xnts-bar__menurow .xnts-bar__labeled { min-width: 40px; justify-content: center; } }
 
 /* Lesbarkeit: Auswahl in Fenstern, Seitenliste, Einstellungen */
 /* Gewählte Linienart: Feld bleibt weiß wie die anderen (die Linie zeigt die echte Tintenfarbe, auch Schwarz), Auswahl = kräftiger Rahmen */
@@ -2688,5 +2705,5 @@ html[data-look] .xnts-home__look { max-height: calc(100dvh - 110px); overflow-y:
 @media (max-width: 900px) {
   html[data-look] .notiz-workspace .xnts-topbar.xnts-topbar { padding: 8px 6px 6px; }
   html[data-look] .notiz-workspace .notiz-toolbar.xnts-bar.xnts-bar { column-gap: 4px; }
-  html[data-look] :is(.xnts-bar__nav, .xnts-bar__center, .xnts-bar__right) { padding: 0 3px; }
+  html[data-look] :is(.xnts-bar__nav, .xnts-bar__menurow, .xnts-bar__center, .xnts-bar__right) { padding: 0 3px; }
 }

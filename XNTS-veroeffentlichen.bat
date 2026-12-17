@@ -24,7 +24,7 @@ git pull --ff-only origin main || goto fehler
 set "WEG="
 if exist .github\native-builds.yml (git rm -q .github/native-builds.yml && set "WEG=.github/native-builds.yml")
 git add -- %DATEIEN% || goto fehler
-git commit -m "Release XNTS 1.0.33: Zoom fluessig, Glas-Leiste, neue Themen, Kompakt-Leiste, Stifte, Karo wie Goodnotes" -- %DATEIEN% %WEG% || goto fehler
+git commit -m "Release XNTS 1.0.34: Menue oben, Werkzeugleiste rutscht darunter" -- %DATEIEN% %WEG% || goto fehler
 echo [6/6] Hochladen (evtl. GitHub-Anmeldung) ...
 git push origin main || goto fehler
 echo.

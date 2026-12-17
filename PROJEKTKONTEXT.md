@@ -59,6 +59,11 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.34 (17.12.2026, Menü oben)
+
+- ☰ öffnet das Menü in der obersten Zeile neben ☰; Werkzeuge und Stiftzeile rutschen zusammen darunter (`data-nav`), beide bleiben sichtbar. Nach 5 s ohne Benutzung schließt sich das Menü von selbst, nie während eines Strichs oder einer Fingergeste. Das Papier wird nicht verdeckt.
+- iPad im geteilten Bildschirm: ☰ und Logo rücken neben die drei Fensterpunkte von iPadOS (`data-windowed`, `App.tsx`).
+
 ### Version 1.0.33 (17.12.2026, Glas über dem Papier, neue Themen, Kompakt, Stifte, Karo) – vom Projektinhaber ohne Vorlage freigegeben
 
 - **Liquid Glass:** Die Leiste besteht aus drei Glaskapseln (Menü · Werkzeuge mit Rückgängig/Wiederholen direkt neben ⋯, alles mittig · Zoom/Titel/Mikro) mit Lichtrand; dahinter liegt ein Farbverlauf des Themas, der durchschimmert. **Die Leiste verdeckt das Papier nie**: sie liegt im Fluss darüber, ☰ und Optionen öffnen eine eigene Zeile, „Mehr Platz“ ist vom Blatt in die Werkzeuge gewandert.

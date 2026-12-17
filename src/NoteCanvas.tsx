@@ -781,6 +781,19 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const wideBar = barW >= 1150;
   // Alle Werkzeuge bleiben immer sichtbar (Wunsch 17.12.); nur in sehr schmalen Fenstern klappt der Rest hinter ⋯
   const allTools = barW >= 760, toolsOpen = moreOpen || allTools;
+  // ☰-Menü verschwindet nach 5 s ohne Benutzung von selbst. Nie während eines Strichs oder einer Fingergeste und erst 1,5 s nach dem
+  // letzten Strich – sonst würde das Papier beim Hochrutschen unter dem Stift springen.
+  const navUsed = useRef(0);
+  useEffect(() => {
+    if (!navOpen) return;
+    navUsed.current = performance.now();
+    const t = window.setInterval(() => {
+      const now = performance.now();
+      if (now - navUsed.current < 5000 || cur.current || gestureOn.current || penActive.current || gesture.current.mode === "pinch" || now < penGuardUntil.current + 1500) return;
+      setNavOpen(false);
+    }, 250);
+    return () => window.clearInterval(t);
+  }, [navOpen]);
   const functionMenuTriggerRef = useRef<HTMLDivElement>(null);
   const viewMenuTriggerRef = useRef<HTMLDivElement>(null);
   const functionMenuPanelRef = useRef<HTMLDivElement>(null);
@@ -4475,13 +4488,25 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       {!compact && <div className="xnts-art-banner__lockup xnts-topbar__lockup" aria-hidden="true"><strong>XNTS</strong><span>NOTES · STUDY · ART</span></div>}
       {/* Glas-Leiste (freigegebene Vorlage Dez. 2026): EINE feste Zeile – ☰ · Werkzeuge · ⋯ · (Kompakt: Optionen) · Rückgängig/Wiederholen · Zoom · Titel · Mikro.
           Feste Höhe ohne Umbruch: Werkzeugwechsel usw. ändern nur die Breite, nie die Höhe → das Papier springt beim Schreiben nicht. */}
-      <header className="notiz-toolbar xnts-bar" data-layout={barLayout} data-tight={barW < 1280 || undefined}>
+      <header className="notiz-toolbar xnts-bar" data-layout={barLayout} data-nav={navOpen || undefined} data-tight={barW < 1280 || undefined}>
         <div className="xnts-bar__group xnts-bar__nav">
           <button type="button" className="xnts-tools__btn xnts-bar__menu" aria-expanded={navOpen} aria-label="Menü: Start, Seitenansicht, Fokus, Einstellungen" title="Menü" onClick={() => { setNavOpen((v) => !v); setMoreOpen(false); setViewMenuOpen(false); setFunctionMenuOpen(false); }}>
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
           </button>
           {readOnly && <span className="xnts-chip" title="Du kannst diese Notiz ansehen, scrollen und zoomen. Zum Mitschreiben „Meine privat“ wählen oder einen Admin um das Schreibrecht bitten.">👁 Nur ansehen</span>}
         </div>
+        {/* ☰ offen: Das Menü steht oben neben ☰, Werkzeuge und Stiftzeile rutschen darunter (Wunsch 17.12.) – siehe data-nav in style.css */}
+          {navOpen && <div className="xnts-bar__menurow" role="group" aria-label="Menü" onPointerDownCapture={() => { navUsed.current = performance.now(); }}>
+            {onLibrary && homeMode && <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => onLibrary(true)} title="Zum Startbildschirm" aria-label="Zum Startbildschirm"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" /></svg><span>Start</span></button>}
+            {onLibrary && !homeMode && <button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-pressed={libraryOpen} onClick={() => onLibrary(!libraryOpen)} title={libraryOpen ? "Bibliothek ausblenden" : "Bibliothek anzeigen"} aria-label={libraryOpen ? "Bibliothek ausblenden" : "Bibliothek anzeigen"}><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16.5 4.5l3.5-.9 3 15.6-3.5.9z" /></svg><span>Bibliothek</span></button>}
+            <button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-pressed={sidebar} onClick={() => { setSidebar((v) => !v); setFunctionMenuOpen(false); }} title={sidebar ? "Seitenansicht ausblenden" : "Seitenansicht anzeigen"} aria-label="Seitenansicht ein- oder ausblenden">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg><span>Seiten</span>
+            </button>
+            <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => { setViewMenuOpen(false); setFunctionMenuOpen(false); setNavOpen(false); setFocus(true); }} title="Fokusmodus – alle Leisten ausblenden (Esc beendet)" aria-label="Fokusmodus">{focusIcon}<span>Fokus</span></button>
+            <span ref={viewMenuTriggerRef} className="notiz-toolbar__menu-trigger"><button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-expanded={viewMenuOpen} aria-controls={`${toolbarId}-view`} onClick={() => { setNavOpen(false); setViewMenuOpen((v) => !v); setFunctionMenuOpen(false); }} title="Ansicht: Zoomstufen und Bereiche">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="6" /><path d="m20 20-4.2-4.2" /></svg><span>Ansicht</span></button></span>
+            <button type="button" className="xnts-tools__btn xnts-bar__labeled notiz-toolbar__settings" aria-pressed={settingsOpen} onClick={() => { setNavOpen(false); setSettingsOpen(!settingsOpen); }} aria-expanded={settingsOpen} aria-controls="notizraum-settings" title="Einstellungen" aria-label="Einstellungen"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg><span>Einstellungen</span></button>
+          </div>}
         {/* Mitte: Werkzeuggruppe sitzt in der Bildschirmmitte (Raster 1fr auto 1fr), wächst beim Ausklappen nach beiden Seiten */}
         <div className="xnts-bar__center">
         {canEdit && <div className="xnts-tools xnts-bar__tools" role="toolbar" aria-label="Werkzeuge">
@@ -4536,18 +4561,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           </span>}
         </div>
       </header>
-      {!focus && (navOpen || viewMenuOpen || functionMenuOpen || (!inlineCtx && canEdit && ctxOpen && ctxContent())) && <div className="xnts-subbar">
-          {!focus && navOpen && <div className="xnts-ctx xnts-ctx--row" onPointerDown={(e) => e.stopPropagation()}><div className="xnts-ctx__inner xnts-bar__menurow" role="group" aria-label="Menü">
-            {onLibrary && homeMode && <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => onLibrary(true)} title="Zum Startbildschirm" aria-label="Zum Startbildschirm"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" /></svg><span>Start</span></button>}
-            {onLibrary && !homeMode && <button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-pressed={libraryOpen} onClick={() => onLibrary(!libraryOpen)} title={libraryOpen ? "Bibliothek ausblenden" : "Bibliothek anzeigen"} aria-label={libraryOpen ? "Bibliothek ausblenden" : "Bibliothek anzeigen"}><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16.5 4.5l3.5-.9 3 15.6-3.5.9z" /></svg><span>Bibliothek</span></button>}
-            <button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-pressed={sidebar} onClick={() => { setSidebar((v) => !v); setFunctionMenuOpen(false); }} title={sidebar ? "Seitenansicht ausblenden" : "Seitenansicht anzeigen"} aria-label="Seitenansicht ein- oder ausblenden">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg><span>Seiten</span>
-            </button>
-            <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => { setViewMenuOpen(false); setFunctionMenuOpen(false); setNavOpen(false); setFocus(true); }} title="Fokusmodus – alle Leisten ausblenden (Esc beendet)" aria-label="Fokusmodus">{focusIcon}<span>Fokus</span></button>
-            <span ref={viewMenuTriggerRef} className="notiz-toolbar__menu-trigger"><button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-expanded={viewMenuOpen} aria-controls={`${toolbarId}-view`} onClick={() => { setNavOpen(false); setViewMenuOpen((v) => !v); setFunctionMenuOpen(false); }} title="Ansicht: Zoomstufen und Bereiche">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="6" /><path d="m20 20-4.2-4.2" /></svg><span>Ansicht</span></button></span>
-            <button type="button" className="xnts-tools__btn xnts-bar__labeled notiz-toolbar__settings" aria-pressed={settingsOpen} onClick={() => { setNavOpen(false); setSettingsOpen(!settingsOpen); }} aria-expanded={settingsOpen} aria-controls="notizraum-settings" title="Einstellungen" aria-label="Einstellungen"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg><span>Einstellungen</span></button>
-          </div></div>}
+      {!focus && (viewMenuOpen || functionMenuOpen || (!inlineCtx && canEdit && ctxOpen && ctxContent())) && <div className="xnts-subbar">
         {!focus && viewMenuOpen && <div className="xnts-ctx xnts-ctx--menu xnts-ctx--row" onPointerDown={(e) => e.stopPropagation()}>
           <div id={`${toolbarId}-view`} ref={viewMenuPanelRef} className="xnts-ctx__inner" role="group" aria-label="Ansicht einstellen">
             <div className="xnts-ctx__group" role="group" aria-label="Bereiche">
@@ -4604,7 +4618,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             </div></>}
           </div>
         </div>}
-        {canEdit && !navOpen && !viewMenuOpen && !functionMenuOpen && !inlineCtx && ctxOpen && ctxContent() && <div className="xnts-ctx xnts-ctx--row" role="toolbar" aria-label="Optionen des Werkzeugs" onPointerDown={(e) => e.stopPropagation()}>
+        {canEdit && !viewMenuOpen && !functionMenuOpen && !inlineCtx && ctxOpen && ctxContent() && <div className="xnts-ctx xnts-ctx--row" role="toolbar" aria-label="Optionen des Werkzeugs" onPointerDown={(e) => e.stopPropagation()}>
           <div className="xnts-ctx__inner">{ctxContent()}</div>
         </div>}
       </div>}
