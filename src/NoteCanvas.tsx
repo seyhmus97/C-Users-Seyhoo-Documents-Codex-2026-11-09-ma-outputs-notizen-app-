@@ -46,15 +46,16 @@ const loadPdfJs = (): Promise<PdfJsModule> => {
 /* ───────── Typen & Konstanten ───────── */
 /** Textmarker-Deckkraft: Ebene auf hellem Papier (multiply) bzw. dunklem Papier (screen). Ein Wert für Bildschirm und PDF-Export. */
 const HL_OPACITY_LIGHT = 0.38, HL_OPACITY_DARK = 0.4;
-/** Karo-Raster (Vorlage „Kariert“): Kästchen ≈ 5 mm, Linienfarbe wie Goodnotes (Dunkelmodus unverändert) */
-const GRID_PX = 19, GRID_INK = (dark: boolean) => (dark ? "#334155" : "#D0D1D2");
+/** Karo-Raster: „grid“ = 5 mm (19 px). „gridL“ = so groß wie das Karo eines Goodnotes-Blatts (am iPad gemessen: 27,9 → 28 px, auf ganzen Pixeln scharf).
+ *  Eigene Papierart, damit in vorhandenen Notizen nichts gegen die Handschrift verrutscht. */
+const GRID_PX = 19, GRID_L_PX = 28, GRID_INK = (dark: boolean) => (dark ? "#334155" : "#D0D1D2");
 /** Größter Maßstab (≤ want) für eine w×h-Zeichenfläche: iPadOS erlaubt höchstens 16,7 Mio. Pixel und 8192 px Kantenlänge. */
 const maxCanvasScale = (w: number, h: number, want: number) => Math.max(0.1, Math.min(want, 8192 / Math.max(1, w, h), Math.sqrt(16_000_000 / Math.max(1, w * h))));
 const PAGE_W = 794, MIN_GAP = 16, SPACE_STEP = 200, TAIL_GROW = 1200, MIN_Z = 0.25, MAX_Z = 8; // 25–800 %: feine Details beim Zeichnen (PDF-Raster bleibt bei 3× gedeckelt, Tinte bleibt scharf)
 type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "line" | "text" | "tape" | "laser" | "sticky" | "space";
 type TapeMode = "rechteck" | "gerade" | "drehung" | "freihand";
 // Shape, recognizeShape, stripEndHooks: siehe shapeRecognition.ts
-type Tpl = "blank" | "lined" | "grid" | "dots" | "mm"; // mm: Millimeterpapier (Vorlage „Neue Notiz“)
+type Tpl = "blank" | "lined" | "grid" | "gridL" | "dots" | "mm"; // mm: Millimeterpapier (Vorlage „Neue Notiz“)
 type LineStyle = "solid" | "dashed" | "fineDashed" | "dotted" | "arrow" | "dashedArrow" | "dottedArrow" | "dashdot" | "dash2dot" | "dashdotArrow" | "wavy"; // dashdot/dash2dot/wavy: DIN ISO 128 (Mittellinie, Umrisslinie angrenzender Teile, Freihand-/Bruchlinie)
 type ThemePreference = "system" | "light" | "dark";
 type Pt = { x: number; y: number; p: number };
@@ -348,6 +349,8 @@ const drawImg = (ctx: CanvasRenderingContext2D, src: CanvasImageSource, sw: numb
 };
 const cloneStroke = (s: Stroke): Stroke => ({ ...s, id: uid(), pts: s.pts.map((p) => ({ ...p })) });
 const bbCache = new WeakMap<Stroke, { x0: number; x1: number; y0: number; y1: number }>();
+/** Fertig berechneter Umriss eines Strichs (Kugelschreiber/Füller), ohne Seitenversatz. Schlüssel = Punktliste; `key` deckt alles ab, was die Form ändert. */
+const outlineCache = new WeakMap<Pt[], { key: string; outline: Path2D; mid: Path2D; minW: number; w0: number; w1: number }>();
 const bbox = (s: Stroke) => {
   let c = bbCache.get(s);
   if (!c) {
@@ -454,6 +457,8 @@ const rasterizeInWorker = (buf: ArrayBuffer, onPage: (pageNum: number, numPages:
 
 /* ───────── PDF-Seite: Rasterbild als Basis, Canvas nur bei hohem Zoom; speicherschonend, flackerfrei ───────── */
 type RenderTaskT = ReturnType<PDFPageProxy["render"]>;
+/** Solange zwei Finger zoomen, rechnet keine PDF-Seite im Haupt-Thread – sonst stockt die Geste. */
+const pinchBusy = { on: false };
 const isCancel = (err: unknown): boolean => err instanceof Error && err.name === "RenderingCancelledException";
 const MAX_PIXELS = 12_000_000; // Obergrenze pro Seitenbitmap (~48 MB), schützt kleine Tablets
 
@@ -537,6 +542,7 @@ function PdfPage({ doc, docId, pageNum, height, zoom, getRoot, cropTop = 0, show
         const ctx = off.getContext("2d");
         if (!ctx) return;
         task = page.render({ canvas: off, canvasContext: ctx, viewport: vp } as Parameters<PDFPageProxy["render"]>[0]); // pdfjs-dist 4.x und 5.x
+        task.onContinue = (go: () => void) => { const wait = () => { if (cancelled) return; if (pinchBusy.on) setTimeout(wait, 80); else go(); }; wait(); };
         await task.promise;
         if (cancelled) return;
         const cv = ref.current;
@@ -758,27 +764,23 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   // Glas-Leiste: ☰-Menü, weitere Werkzeuge und Zoom klappen in der Zeile auf; Kompakt zeigt die Werkzeug-Optionen direkt in der Zeile
   const { layout: barLayout } = useLookState();
+  // Breite der Leiste: entscheidet, was in eine Zeile passt. Die Leiste liegt im Fluss ÜBER dem Papierbereich und verdeckt das Papier nie.
+  const workRef = useRef<HTMLDivElement>(null);
+  const [barW, setBarW] = useState(() => window.innerWidth);
+  useLayoutEffect(() => {
+    const work = workRef.current;
+    if (!work) return;
+    const on = () => { if (work.clientWidth) setBarW(work.clientWidth); };
+    on();
+    const ro = new ResizeObserver(on); ro.observe(work);
+    return () => ro.disconnect();
+  }, []);
   const [navOpen, setNavOpen] = useState(false), [moreOpen, setMoreOpen] = useState(false), [zoomOpen, setZoomOpen] = useState(false);
-  // Kompakt: Optionen nur dann in der Zeile, wenn die Werkzeuggruppe trotzdem genau mittig bleibt (≈ 1600 px, Auftrag 17.12. B1); sonst mittig in der zweiten Zeile
-  const [wideBar, setWideBar] = useState(() => window.matchMedia?.("(min-width: 1600px)").matches ?? true);
-  useEffect(() => {
-    const m = window.matchMedia?.("(min-width: 1600px)");
-    if (!m) return;
-    const on = () => setWideBar(m.matches);
-    m.addEventListener?.("change", on);
-    return () => m.removeEventListener?.("change", on);
-  }, []);
-  // Ruhezustand: beim Schreiben schrumpft die Leiste auf das Nötigste (aktives Werkzeug, Rückgängig, Zoom, Titel).
-  // Nur über ein Attribut am DOM – kein React-Neuzeichnen beim Stiftaufsetzen, und die Höhe bleibt gleich (Papier springt nicht).
-  const barRef = useRef<HTMLElement>(null);
-  const wakeBar = useCallback(() => { const b = barRef.current; if (b && b.dataset.idle !== "false") b.dataset.idle = "false"; }, []);
-  // Ruhezustand nur beim Schreiben – nie, solange ein Fenster (Stift, Farbe, Linienart …) oder ein Leistenmenü offen ist (Auftrag 17.12., A4)
-  const restBar = useCallback(() => {
-    const b = barRef.current;
-    if (!b || b.dataset.idle === "true") return;
-    if (document.getElementById("xnts-layer")?.childElementCount || b.querySelector('[aria-expanded="true"]')) return;
-    b.dataset.idle = "true";
-  }, []);
+  // Kompakt: alles in einer Zeile, sobald es hineinpasst (iPad quer); darunter eine niedrige zweite Zeile
+  // ab 1150 px (iPad 11" quer = 1180); unter 1280 px rücken die Knöpfe enger zusammen (data-tight), damit rechts nichts aus dem Bild ragt
+  const wideBar = barW >= 1150;
+  // Alle Werkzeuge bleiben immer sichtbar (Wunsch 17.12.); nur in sehr schmalen Fenstern klappt der Rest hinter ⋯
+  const allTools = barW >= 760, toolsOpen = moreOpen || allTools;
   const functionMenuTriggerRef = useRef<HTMLDivElement>(null);
   const viewMenuTriggerRef = useRef<HTMLDivElement>(null);
   const functionMenuPanelRef = useRef<HTMLDivElement>(null);
@@ -882,6 +884,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   // Zwischenspeicher der fertigen Striche, solange ein Strich gezeichnet wird: pro Bild wird nur noch der neue Strich gemalt
   const inkCache = useRef<{ canvas: HTMLCanvasElement | null; key: string; strokes: Stroke[] | null; blocks: Block[] | null }>({ canvas: null, key: "", strokes: null, blocks: null });
   const inkOrigin = useRef({ left: 0, top: 0 }); // Lage der Zeichenebene im Bildlaufinhalt
+  /** Womit die Zeichenebene zuletzt gezeichnet wurde: Notizpunkt d liegt im Bildlaufinhalt bei (ox + d·z, oy + d·z). Für die Zoomgeste. */
+  const inkView = useRef({ left: 0, top: 0, w: 0, h: 0, ox: 0, oy: 0, z: 1, at: 0, ms: 0 });
   // iPad: Fingerkontakte, die als Handballen gelten (Touch-identifier) – sie scrollen und zoomen nie
   const iosBlocked = useRef(new Set<number>());
   const iosFingers = useRef(0);                    // aufliegende Finger/Ballen (ohne Stift)
@@ -1504,39 +1508,49 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     } else {
       // Kugelschreiber/Füller: EIN gefüllter Umriss mit gleitender Breite (wie GoodNotes). Früher wurde jedes Segment einzeln
       // mit runden Kappen gezeichnet – an jedem Breitenwechsel saß ein kleiner Knubbel, der Strich wirkte unruhig und „billig“.
-      const W = new Float64Array(n), A = new Float64Array(n);
-      for (let i = 1; i < n; i++) A[i] = A[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y);
-      // Ein- und Auslauf wie bei GoodNotes: der Strich setzt schmal an und läuft schmal aus (Füller deutlich, Kugelschreiber
-      // leicht) statt mit dicken runden Enden zu beginnen und aufzuhören. Länge in Dokumenteinheiten → unabhängig vom Zoom.
-      const fountain = kind === "fountain" && !shaped, ball = !shaped && kind !== "fountain";
-      const taperLen = Math.min((fountain ? 4 : 2.2) * s.size + 2, A[n - 1] * 0.3), taperMin = fountain ? 0.28 : 0.55;
-      for (let i = 0; i < n; i++) {
-        // Richtung über mehrere Punkte (Füller-Feder): einzelne Mini-Segmente springen bei langsamen Zügen
-        const da = Math.max(0, i - 3), db = Math.min(n - 1, i + 3);
-        W[i] = inkWidth(kind, s.size, clamp(adjustPressure(P[i].p, pressureSensitivity) * (0.5 + stF / 2), 0.05, 1), P[db].x - P[da].x, P[db].y - P[da].y, shaped);
-        if ((fountain || ball) && taperLen > 0) {
-          const d = Math.min(taperStart ? A[i] : Infinity, taperEnd ? A[n - 1] - A[i] : Infinity) / taperLen;
-          if (d < 1) { const e = d * d * (3 - 2 * d); W[i] *= taperMin + (1 - taperMin) * e; }
+      const key = `${n}|${P[n - 1].x},${P[n - 1].y}|${kind}|${s.size}|${stF}|${pressureSensitivity}|${taperStart}|${taperEnd}`;
+      let c = outlineCache.get(P);
+      if (!c || c.key !== key) {
+        const W = new Float64Array(n), A = new Float64Array(n);
+        for (let i = 1; i < n; i++) A[i] = A[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y);
+        // Ein- und Auslauf wie bei GoodNotes: der Strich setzt schmal an und läuft schmal aus (Füller deutlich, Kugelschreiber
+        // leicht) statt mit dicken runden Enden zu beginnen und aufzuhören. Länge in Dokumenteinheiten → unabhängig vom Zoom.
+        const fountain = kind === "fountain" && !shaped, ball = !shaped && kind !== "fountain";
+        const taperLen = Math.min((fountain ? 4 : 2.2) * s.size + 2, A[n - 1] * 0.3), taperMin = fountain ? 0.28 : 0.55;
+        for (let i = 0; i < n; i++) {
+          // Richtung über mehrere Punkte (Füller-Feder): einzelne Mini-Segmente springen bei langsamen Zügen
+          const da = Math.max(0, i - 3), db = Math.min(n - 1, i + 3);
+          W[i] = inkWidth(kind, s.size, clamp(adjustPressure(P[i].p, pressureSensitivity) * (0.5 + stF / 2), 0.05, 1), P[db].x - P[da].x, P[db].y - P[da].y, shaped);
+          if ((fountain || ball) && taperLen > 0) {
+            const d = Math.min(taperStart ? A[i] : Infinity, taperEnd ? A[n - 1] - A[i] : Infinity) / taperLen;
+            if (d < 1) { const e = d * d * (3 - 2 * d); W[i] *= taperMin + (1 - taperMin) * e; }
+          }
         }
+        // Breite in beide Richtungen beruhigen → keine sprunghaften Breitenwechsel
+        for (let i = 1; i < n; i++) W[i] = W[i - 1] + (W[i] - W[i - 1]) * 0.35;
+        for (let i = n - 2; i >= 0; i--) W[i] = W[i + 1] + (W[i] - W[i + 1]) * 0.35;
+        const { left: Lf, right: Rt } = inkOutline(P, W);
+        let minW = Infinity; for (let i = 0; i < n; i++) if (W[i] < minW) minW = W[i];
+        const o = new Path2D(), m = new Path2D();
+        o.moveTo(Lf[0], Lf[1]);
+        for (let i = 1; i < n - 1; i++) o.quadraticCurveTo(Lf[i * 2], Lf[i * 2 + 1], (Lf[i * 2] + Lf[i * 2 + 2]) / 2, (Lf[i * 2 + 1] + Lf[i * 2 + 3]) / 2);
+        o.lineTo(Lf[(n - 1) * 2], Lf[(n - 1) * 2 + 1]);
+        o.lineTo(Rt[(n - 1) * 2], Rt[(n - 1) * 2 + 1]);
+        for (let i = n - 2; i > 0; i--) o.quadraticCurveTo(Rt[i * 2], Rt[i * 2 + 1], (Rt[i * 2] + Rt[i * 2 - 2]) / 2, (Rt[i * 2 + 1] + Rt[i * 2 - 1]) / 2);
+        o.lineTo(Rt[0], Rt[1]); o.closePath();
+        m.moveTo(P[0].x, P[0].y);
+        for (let i = 1; i < n - 1; i++) m.quadraticCurveTo(P[i].x, P[i].y, (P[i].x + P[i + 1].x) / 2, (P[i].y + P[i + 1].y) / 2);
+        m.lineTo(P[n - 1].x, P[n - 1].y);
+        c = { key, outline: o, mid: m, minW, w0: W[0], w1: W[n - 1] };
+        outlineCache.set(P, c);
       }
-      // Breite in beide Richtungen beruhigen → keine sprunghaften Breitenwechsel
-      for (let i = 1; i < n; i++) W[i] = W[i - 1] + (W[i] - W[i - 1]) * 0.35;
-      for (let i = n - 2; i >= 0; i--) W[i] = W[i + 1] + (W[i] - W[i + 1]) * 0.35;
-      const { left: Lf, right: Rt } = inkOutline(P, W);
-      let minW = Infinity; for (let i = 0; i < n; i++) if (W[i] < minW) minW = W[i];
-      ctx.beginPath();
-      ctx.moveTo(Lf[0] + ox, top + Lf[1]);
-      for (let i = 1; i < n - 1; i++) ctx.quadraticCurveTo(Lf[i * 2] + ox, top + Lf[i * 2 + 1], (Lf[i * 2] + Lf[i * 2 + 2]) / 2 + ox, top + (Lf[i * 2 + 1] + Lf[i * 2 + 3]) / 2);
-      ctx.lineTo(Lf[(n - 1) * 2] + ox, top + Lf[(n - 1) * 2 + 1]);
-      ctx.lineTo(Rt[(n - 1) * 2] + ox, top + Rt[(n - 1) * 2 + 1]);
-      for (let i = n - 2; i > 0; i--) ctx.quadraticCurveTo(Rt[i * 2] + ox, top + Rt[i * 2 + 1], (Rt[i * 2] + Rt[i * 2 - 2]) / 2 + ox, top + (Rt[i * 2 + 1] + Rt[i * 2 - 1]) / 2);
-      ctx.lineTo(Rt[0] + ox, top + Rt[1]);
-      ctx.closePath(); ctx.fill();
+      ctx.translate(ox, top);
+      ctx.fill(c.outline);
       // Mittellinie in der schmalsten Breite darüber: schließt Falten des Umrisses in engen Kurven und an Ecken
-      ctx.lineWidth = minW; centerline(); ctx.stroke();
+      ctx.lineWidth = c.minW; ctx.stroke(c.mid);
       // runde Strichenden in ihrer echten Breite
-      ctx.beginPath(); ctx.arc(P[0].x + ox, top + P[0].y, W[0] / 2, 0, 7); ctx.fill();
-      ctx.beginPath(); ctx.arc(P[n - 1].x + ox, top + P[n - 1].y, W[n - 1] / 2, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.arc(P[0].x, P[0].y, c.w0 / 2, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.arc(P[n - 1].x, P[n - 1].y, c.w1 / 2, 0, 7); ctx.fill();
     }
     ctx.restore();
   };
@@ -1561,7 +1575,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     let run: Pt[] = [], runStart = 0, runEnd = 0, region: "pdf" | "blank" | "gap" | null = null;
     const flush = () => {
       if (!run.length || !region) return;
-      paintInk(ctx, { ...s, pts: run }, ox, oy, region, runStart === 0, runEnd === s.pts.length - 1);
+      paintInk(ctx, run.length === s.pts.length && runStart === 0 ? s : { ...s, pts: run }, ox, oy, region, runStart === 0, runEnd === s.pts.length - 1); // ganzer Strich auf einer Seite: Original behalten → Umriss aus dem Zwischenspeicher
     };
     for (let i = 0; i < s.pts.length; i++) {
       const p = s.pts[i], nextRegion = paperAtY(top + oy + p.y);
@@ -1632,6 +1646,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     }
     eraseDirty.current = null;
     inkOrigin.current = { left, top: top0 };
+    inkView.current = { left, top: top0, w: cw, h: ch, ox: lv ? lv.x + sc.scrollLeft : offX(), oy: lv ? lv.y + sc.scrollTop : 0, z, at: performance.now(), ms: inkView.current.ms };
     place(cv);
     const ctx = cv.getContext("2d")!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1762,6 +1777,17 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     raf.current = requestAnimationFrame(() => { raf.current = 0; draw(); });
   }, [draw]);
   useEffect(schedule, [blocks, tool, size, paperDark, schedule]);
+  /** Bildlauf: Die Zeichenebene liegt im Inhalt und wandert von selbst mit. Neu zeichnen erst, wenn der Rand der Ebene näher als 180 px kommt. */
+  const followScroll = useCallback(() => {
+    const sc = scRef.current, iv = inkView.current, wrap = cvRef.current?.parentElement;
+    if (sc && wrap && !liveView.current && !cur.current && iv.w > 0 && iv.z === zoomRef.current && iv.oy === 0 && Math.abs(iv.ox - offX()) < 0.01) {
+      const l = sc.scrollLeft, t = sc.scrollTop, W = Math.max(sc.clientWidth, wrap.clientWidth), H = Math.max(sc.clientHeight, wrap.clientHeight);
+      if (iv.left <= Math.max(0, l - 24) && iv.left + iv.w >= Math.min(W, l + sc.clientWidth + 24) - 1
+        && iv.top <= Math.max(0, t - 180) && iv.top + iv.h >= Math.min(H, t + sc.clientHeight + 180) - 1) return;
+    }
+    schedule();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schedule]);
   // Radierergröße geändert (Punkte oder Schieberegler): Kreis sofort in Echtzeit zeigen, nach 1,2 s wieder ausblenden
   const eraserSizeMounted = useRef(false);
   useEffect(() => {
@@ -1775,9 +1801,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   }, [eraserSize]);
   useEffect(() => {
     const sc = scRef.current!, ro = new ResizeObserver(schedule);
-    ro.observe(sc); sc.addEventListener("scroll", schedule, { passive: true });
-    return () => { ro.disconnect(); sc.removeEventListener("scroll", schedule); };
-  }, [schedule]);
+    ro.observe(sc); sc.addEventListener("scroll", followScroll, { passive: true });
+    return () => { ro.disconnect(); sc.removeEventListener("scroll", followScroll); };
+  }, [schedule, followScroll]);
 
   /* ───── Hilfsfunktionen ───── */
   const absPts = (s: Stroke) => s.pts.map((p) => ({ x: p.x, y: (topsRef.current[s.blockId] ?? 0) + p.y }));
@@ -2075,7 +2101,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   };
 
   /* ───── Finger: sofortiges Ein-Finger-Verschieben, zwei Finger verschieben + zoomen, große Ballenkontakte ignorieren ───── */
-  const stopGestureFrame = () => { cancelAnimationFrame(gestureRaf.current); gestureRaf.current = 0; };
+  const stopGestureFrame = () => { pinchBusy.on = false; cancelAnimationFrame(gestureRaf.current); gestureRaf.current = 0; };
   const clearLiveTransform = () => { const el = zoomLayerRef.current; if (el) { el.style.transform = ""; el.style.willChange = ""; } };
   // Pinch abbrechen, ohne den Zoom zu übernehmen (z. B. Handballen erkannt)
   const dropLiveView = () => { if (!liveView.current) return; liveView.current = null; clearLiveTransform(); schedule(); };
@@ -2107,7 +2133,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const beginPinch = () => {
     const sc = scRef.current!, r = sc.getBoundingClientRect(), [a, b] = [...touches.current.values()], z = zoomRef.current;
     const cx = (a.x + b.x) / 2 - r.left, cy = (a.y + b.y) / 2 - r.top;
-    gesture.current.mode = "pinch";
+    gesture.current.mode = "pinch"; pinchBusy.on = true;
     gesture.current.pinch = { d0: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), z0: z, docX: (sc.scrollLeft + cx - offX()) / z, docY: (sc.scrollTop + cy) / z, locked: true };
   };
   // Höchstens einmal pro Bild: Der Dokumentpunkt, der beim Aufsetzen unter der Fingermitte lag, bleibt unter der Fingermitte.
@@ -2121,7 +2147,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     if (p.locked && Math.abs(d / p.d0 - 1) > PINCH_LOCK) { p.locked = false; p.d0 = d; p.z0 = liveView.current?.z ?? zoomRef.current; } // ab jetzt zoomen – ohne Sprung
     const zc = zoomRef.current, z = p.locked ? (liveView.current?.z ?? zc) : clamp((p.z0 * d) / p.d0, MIN_Z, MAX_Z);
     if (!liveView.current && Math.abs(z - zc) <= 1e-4) { // nur verschieben: echter Bildlauf, kein Neuaufbau nötig
-      sc.scrollLeft = p.docX * z + offX() - cx; sc.scrollTop = p.docY * z - cy; schedule(); return;
+      sc.scrollLeft = p.docX * z + offX() - cx; sc.scrollTop = p.docY * z - cy; return; // das scroll-Ereignis zeichnet bei Bedarf nach
     }
     // Zoomen: KEIN React-Neuaufbau pro Bild (das war bei großen Notizen/PDFs die Ursache für Ruckeln und Verzögerung).
     // Die Notiz wird per GPU-Transformation skaliert, die Tinte direkt im selben Bild neu gezeichnet; der Punkt unter der
@@ -2134,7 +2160,18 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       el.style.willChange = "transform"; el.style.transformOrigin = "0 0";
       el.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${k})`;
     }
-    cancelAnimationFrame(raf.current); raf.current = 0; draw();
+    // Tinte: die fertig gezeichnete Ebene wird von der Grafikkarte mitskaliert (ein paar Millisekunden statt aller Striche je Bild).
+    // Neu gezeichnet wird nur, wenn beim Rauszoomen Bereiche sichtbar werden, die die Ebene noch nicht enthält – und höchstens so oft,
+    // dass das Zeichnen nie mehr als etwa ein Fünftel der Zeit belegt. Ganz scharf wird die Schrift beim Loslassen.
+    cancelAnimationFrame(raf.current); raf.current = 0;
+    const iv = inkView.current, now = performance.now(), w = sc.clientWidth, h = sc.clientHeight;
+    const lastB = blocksRef.current[blocksRef.current.length - 1];
+    const need = { x0: Math.max(0, -lv.x / z), x1: Math.min(PAGE_W, (w - lv.x) / z), y0: Math.max(0, -lv.y / z), y1: Math.min((lastB ? (topsRef.current[lastB.id] ?? 0) + lastB.height : 0) + 400, (h - lv.y) / z) };
+    const has = { x0: (iv.left - iv.ox) / iv.z, x1: (iv.left + iv.w - iv.ox) / iv.z, y0: (iv.top - iv.oy) / iv.z, y1: (iv.top + iv.h - iv.oy) / iv.z };
+    const missing = need.x0 < has.x0 - 1 || need.x1 > has.x1 + 1 || need.y0 < has.y0 - 1 || need.y1 > has.y1 + 1;
+    if (missing && now - iv.at > Math.max(90, iv.ms * 5)) { draw(); inkView.current.ms = performance.now() - now; return; }
+    const ik = z / iv.z, ix = lv.x + sc.scrollLeft + ik * (iv.left - iv.ox), iy = lv.y + sc.scrollTop + ik * (iv.top - iv.oy);
+    for (const c of [cvRef.current, hlLightRef.current, hlDarkRef.current]) if (c) { c.style.transformOrigin = "0 0"; c.style.transform = `translate3d(${ix}px, ${iy}px, 0) scale(${ik})`; }
   };
   const touchDown = (e: React.PointerEvent) => {
     const now = performance.now(), g = gesture.current, x = e.clientX, y = e.clientY;
@@ -2237,7 +2274,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       }
       const f = fingers(e.touches);
       if (f.length === 1 && e.touches.length === 1) iosFingerStart.current = { t: performance.now(), left: sc.scrollLeft, top: sc.scrollTop };
-      if (f.length >= 2 && !editable(e.target)) {
+      if (f.length >= 2 && !(editable(e.target) && e.target === document.activeElement)) { // auch wenn ein Finger auf einem Knopf oder Textfeld landet
         if (e.cancelable) e.preventDefault();
         if (gesture.current.mode !== "pinch") {
           // Der erste Finger hat oft schon das System-Scrollen (mit Schwung) gestartet. Läuft es weiter, setzt iOS nach dem
@@ -2266,11 +2303,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     sc.addEventListener("touchstart", start, { passive: false });
     sc.addEventListener("touchmove", move, { passive: false });
     sc.addEventListener("touchend", end); sc.addEventListener("touchcancel", end);
-    sc.addEventListener("gesturestart", noPageZoom); sc.addEventListener("gesturechange", noPageZoom);
+    // Auch auf Leiste und Seitenliste: landet dort ein Finger, zoomte Safari sonst die ganze App statt der Notiz
+    const work = workRef.current ?? sc;
+    work.addEventListener("gesturestart", noPageZoom); work.addEventListener("gesturechange", noPageZoom);
     return () => {
       sc.removeEventListener("touchstart", start); sc.removeEventListener("touchmove", move);
       sc.removeEventListener("touchend", end); sc.removeEventListener("touchcancel", end);
-      sc.removeEventListener("gesturestart", noPageZoom); sc.removeEventListener("gesturechange", noPageZoom);
+      work.removeEventListener("gesturestart", noPageZoom); work.removeEventListener("gesturechange", noPageZoom);
+      pinchBusy.on = false;
     };
   }, []);
 
@@ -3612,10 +3652,10 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         }
         return;
       }
-      if (tpl === "grid") { // wie auf dem Bildschirm: 19-px-Karos, #D0D1D2, 1 px, auch am rechten Rand
+      if (tpl === "grid" || tpl === "gridL") { // wie auf dem Bildschirm: 19- bzw. 28-px-Karos, #D0D1D2, 1 px, auch am rechten Rand
         ctx.strokeStyle = GRID_INK(false); ctx.lineWidth = 1; ctx.beginPath();
-        for (let y = top; y <= top + h; y += GRID_PX) { ctx.moveTo(0, y + 0.5); ctx.lineTo(PAGE_W, y + 0.5); }
-        for (let x = 0; x <= PAGE_W; x += GRID_PX) { ctx.moveTo(x + 0.5, top); ctx.lineTo(x + 0.5, top + h); }
+        for (let y = top; y <= top + h; y += tpl === "gridL" ? GRID_L_PX : GRID_PX) { ctx.moveTo(0, y + 0.5); ctx.lineTo(PAGE_W, y + 0.5); }
+        for (let x = 0; x <= PAGE_W; x += tpl === "gridL" ? GRID_L_PX : GRID_PX) { ctx.moveTo(x + 0.5, top); ctx.lineTo(x + 0.5, top + h); }
         ctx.moveTo(PAGE_W - 0.5, top); ctx.lineTo(PAGE_W - 0.5, top + h);
         ctx.stroke(); return;
       }
@@ -4086,11 +4126,12 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   );
 
   /* ───── UI ───── */
+  const gridPx = tpl === "gridL" ? GRID_L_PX : GRID_PX;
   const tplStyle: React.CSSProperties =
     tpl === "lined" ? { backgroundImage: `linear-gradient(${paperDark ? "#334155" : "#cbd5e1"} 1px, transparent 1px)`, backgroundSize: "100% 24px", backgroundPosition: "0 23px" }
     // Kariert wie Goodnotes: 19 px ≈ 5 mm (bei 100 % auf ganzen Pixeln → scharf), alle Linien gleich hellgrau #D0D1D2, 1 px,
     // bündig ab dem Seitenrand; die letzte Ebene zieht die Linie auch am rechten Rand
-    : tpl === "grid" ? { backgroundImage: `linear-gradient(90deg, transparent calc(100% - 1px), ${GRID_INK(paperDark)} calc(100% - 1px)), linear-gradient(${GRID_INK(paperDark)} 1px, transparent 1px), linear-gradient(90deg, ${GRID_INK(paperDark)} 1px, transparent 1px)`, backgroundSize: `100% 100%, ${GRID_PX}px ${GRID_PX}px, ${GRID_PX}px ${GRID_PX}px`, backgroundRepeat: "no-repeat, repeat, repeat" }
+    : tpl === "grid" || tpl === "gridL" ? { backgroundImage: `linear-gradient(90deg, transparent calc(100% - 1px), ${GRID_INK(paperDark)} calc(100% - 1px)), linear-gradient(${GRID_INK(paperDark)} 1px, transparent 1px), linear-gradient(90deg, ${GRID_INK(paperDark)} 1px, transparent 1px)`, backgroundSize: `100% 100%, ${gridPx}px ${gridPx}px, ${gridPx}px ${gridPx}px`, backgroundRepeat: "no-repeat, repeat, repeat" }
     : tpl === "dots" ? { backgroundImage: `radial-gradient(circle, ${paperDark ? "#475569" : "#cbd5e1"} 1px, transparent 1.2px)`, backgroundSize: "24px 24px", backgroundPosition: "12px 12px" }
     // Millimeterpapier: 1 mm = 3,8 px (5 mm = 19 px wie das Karo), kräftiger alle 5 und 10 mm
     : tpl === "mm" ? { backgroundImage: [MM_MAJOR, MM_MAJOR, MM_MID, MM_MID, MM_FINE, MM_FINE].map((c, i) => `linear-gradient(${i % 2 ? "90deg, " : ""}${c} 1px, transparent 1px)`).join(", "), backgroundSize: `${MM_PX * 10}px ${MM_PX * 10}px, ${MM_PX * 10}px ${MM_PX * 10}px, ${MM_PX * 5}px ${MM_PX * 5}px, ${MM_PX * 5}px ${MM_PX * 5}px, ${MM_PX}px ${MM_PX}px, ${MM_PX}px ${MM_PX}px` }
@@ -4107,7 +4148,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const TOP_TOOLS: { id: TopTool; label: string }[] = [
     { id: "pen", label: "Stift" }, { id: "eraser", label: "Radierer" }, { id: "lasso", label: "Lasso" }, { id: "shape", label: "Form" },
     { id: "line", label: "Linie/Pfeil" }, { id: "text", label: "Text" }, { id: "sticky", label: "Notizzettel" }, { id: "lab", label: "Labor" }, { id: "func", label: "Funktion f(x)" },
-    { id: "laser", label: "Laserpointer" },
+    { id: "laser", label: "Laserpointer" }, { id: "space", label: "Mehr Platz einfügen" },
   ];
   const MAIN_TOOLS: TopTool[] = ["pen", "eraser", "lasso", "shape", "line", "text"];
   const topActive = (id: TopTool) => id === "pen" ? tool === "pen" || tool === "highlighter" || tool === "tape" : id === "lab" ? labOpen : id === "func" ? functionDialog : tool === id;
@@ -4268,7 +4309,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             {!marker && <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">{inkMode === "art"
               ? <><path d="M9.5 14.5 4 20" /><path d="M19 3c-4 2-7 5-9.5 9.5l2 2C16 12 19 9 21 5z" /></>
               : <><path d="M4 20h4l10-10-4-4L4 16z" /><path d="M13 7l4 4" /></>}</svg>}
-            <span>{fmtPx(size)} px{marker ? "" : inkMode === "art" ? " · Zeichnen" : " · Notiz"}</span><span aria-hidden="true">⌄</span>
+            <span>{fmtPx(size)} px{!marker && <span className="xnts-ctx__penset-mode">{inkMode === "art" ? " · Zeichnen" : " · Notiz"}</span>}</span><span aria-hidden="true">⌄</span>
           </button>
           {colorMenu === "fine" && <Layer><div className="xnts-pop xnts-pop--fine" role="dialog" aria-label="Stärke und Modus">
             <div className="xnts-pop__head"><strong>Strichstärke · {fmtPx(size)} px</strong>{strokeWave(marker ? "solid" : lineStyle, color, marker)}</div>
@@ -4300,7 +4341,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           {colorMenu === "stroke" && <Layer><div className="xnts-pop xnts-pop--strokes" role="menu" aria-label="Strichart der Handschrift">
             <strong>Strichart</strong>
             {PEN_STROKE_STYLES.map((st) => <button key={st.id} type="button" role="menuitemradio" aria-checked={lineStyle === st.id} className="xnts-pop__row xnts-pop__stroke"
-              onClick={() => { setLineStyle(st.id); setColorMenu(null); flash(`Strichart: ${st.title}`); }}>{strokeWave(st.id, "currentColor")}<b>{st.title}</b></button>)}
+              onClick={() => { setLineStyle(st.id); setColorMenu(null); flash(`Strichart: ${st.title}`); }}>{strokeWave(st.id, "#1f2937")}<b>{st.title}</b></button>)}
           </div></Layer>}
         </span></>}
         <CtxSep />
@@ -4425,51 +4466,34 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const focusIcon = <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>;
   const penHint = smartShapesEnabled ? "Lange gerade Linien werden beim Absetzen begradigt (Buchstaben wie l, t bleiben) · Strich-Ende 0,5 s halten = Form, √ oder Σ glätten" : "Automatisches Glätten und Verbinden deaktiviert";
   const lassoHint = "Linie antippen · Endpunkt ziehen = Winkel ändern · ↻ dreht die Auswahl · Bild antippen oder umfahren → an den Ecken größer/kleiner ziehen";
-  const inlineCtx = barLayout === "kompakt" && wideBar && canEdit && !focus && ctxOpen && !viewMenuOpen && !functionMenuOpen && !moreOpen && !navOpen && !!ctxContent(); // ☰/⋯ aufgeklappt → Optionen kurz in der zweiten Zeile, damit die Leiste nicht überläuft
+  const inlineCtx = barLayout === "kompakt" && wideBar && canEdit && !focus && ctxOpen && !viewMenuOpen && !functionMenuOpen && !!ctxContent();
 
   return (
-    <div className="notiz-workspace relative h-full flex-1 min-w-0 flex flex-col bg-slate-100 text-slate-800 select-none overscroll-none" data-theme={darkMode ? "dark" : "light"} data-paper={paperDark ? "dark" : "white"}>
+    <div ref={workRef} className="notiz-workspace relative h-full flex-1 min-w-0 flex flex-col bg-slate-100 text-slate-800 select-none overscroll-none" data-theme={darkMode ? "dark" : "light"} data-paper={paperDark ? "dark" : "white"}>
       {/* Einheitliche dunkle Ockerleiste; die Kunstcollage sitzt dauerhaft in der Bibliothek. */}
-      <div className={(compact ? "xnts-topbar xnts-topbar--plain" : "xnts-topbar") + (focus ? " xnts-hidden" : "")}>
+      <div data-layout={barLayout} className={(compact ? "xnts-topbar xnts-topbar--plain" : "xnts-topbar") + (focus ? " xnts-hidden" : "")}>
       {!compact && <div className="xnts-art-banner__lockup xnts-topbar__lockup" aria-hidden="true"><strong>XNTS</strong><span>NOTES · STUDY · ART</span></div>}
       {/* Glas-Leiste (freigegebene Vorlage Dez. 2026): EINE feste Zeile – ☰ · Werkzeuge · ⋯ · (Kompakt: Optionen) · Rückgängig/Wiederholen · Zoom · Titel · Mikro.
-          Feste Höhe ohne Umbruch: Ruhezustand, Werkzeugwechsel usw. ändern nur die Breite, nie die Höhe → das Papier springt beim Schreiben nicht. */}
-      <header ref={barRef} className="notiz-toolbar xnts-bar" data-layout={barLayout} data-idle="false"
-        onPointerEnter={(e) => { if (e.pointerType === "mouse") wakeBar(); }} onPointerDownCapture={wakeBar} onFocusCapture={wakeBar}>
+          Feste Höhe ohne Umbruch: Werkzeugwechsel usw. ändern nur die Breite, nie die Höhe → das Papier springt beim Schreiben nicht. */}
+      <header className="notiz-toolbar xnts-bar" data-layout={barLayout} data-tight={barW < 1280 || undefined}>
         <div className="xnts-bar__group xnts-bar__nav">
-          <button type="button" className="xnts-tools__btn xnts-bar__menu" aria-expanded={navOpen} aria-label="Menü: Start, Seitenansicht, Fokus, Einstellungen" title="Menü" onClick={() => { setNavOpen((v) => !v); setMoreOpen(false); }}>
+          <button type="button" className="xnts-tools__btn xnts-bar__menu" aria-expanded={navOpen} aria-label="Menü: Start, Seitenansicht, Fokus, Einstellungen" title="Menü" onClick={() => { setNavOpen((v) => !v); setMoreOpen(false); setViewMenuOpen(false); setFunctionMenuOpen(false); }}>
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
           </button>
-          {navOpen && <div className="xnts-bar__inline" role="group" aria-label="Menü">
-            {onLibrary && homeMode && <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => onLibrary(true)} title="Zum Startbildschirm" aria-label="Zum Startbildschirm"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" /></svg><span>Start</span></button>}
-            {onLibrary && !homeMode && <button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-pressed={libraryOpen} onClick={() => onLibrary(!libraryOpen)} title={libraryOpen ? "Bibliothek ausblenden" : "Bibliothek anzeigen"} aria-label={libraryOpen ? "Bibliothek ausblenden" : "Bibliothek anzeigen"}><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16.5 4.5l3.5-.9 3 15.6-3.5.9z" /></svg><span>Bibliothek</span></button>}
-            <button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-pressed={sidebar} onClick={() => { setSidebar((v) => !v); setFunctionMenuOpen(false); }} title={sidebar ? "Seitenansicht ausblenden" : "Seitenansicht anzeigen"} aria-label="Seitenansicht ein- oder ausblenden">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg><span>Seiten</span>
-            </button>
-            <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => { setViewMenuOpen(false); setFunctionMenuOpen(false); setNavOpen(false); setFocus(true); }} title="Fokusmodus – alle Leisten ausblenden (Esc beendet)" aria-label="Fokusmodus">{focusIcon}<span>Fokus</span></button>
-            <span ref={viewMenuTriggerRef} className="notiz-toolbar__menu-trigger"><button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-expanded={viewMenuOpen} aria-controls={`${toolbarId}-view`} onClick={() => { setViewMenuOpen((v) => !v); setFunctionMenuOpen(false); }} title="Ansicht: Zoomstufen und Bereiche">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="6" /><path d="m20 20-4.2-4.2" /></svg><span>Ansicht</span></button></span>
-            <button type="button" className="xnts-tools__btn xnts-bar__labeled notiz-toolbar__settings" aria-pressed={settingsOpen} onClick={() => setSettingsOpen(!settingsOpen)} aria-expanded={settingsOpen} aria-controls="notizraum-settings" title="Einstellungen" aria-label="Einstellungen"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg><span>Einstellungen</span></button>
-          </div>}
           {readOnly && <span className="xnts-chip" title="Du kannst diese Notiz ansehen, scrollen und zoomen. Zum Mitschreiben „Meine privat“ wählen oder einen Admin um das Schreibrecht bitten.">👁 Nur ansehen</span>}
         </div>
         {/* Mitte: Werkzeuggruppe sitzt in der Bildschirmmitte (Raster 1fr auto 1fr), wächst beim Ausklappen nach beiden Seiten */}
         <div className="xnts-bar__center">
         {canEdit && <div className="xnts-tools xnts-bar__tools" role="toolbar" aria-label="Werkzeuge">
-          {TOP_TOOLS.filter((t) => MAIN_TOOLS.includes(t.id) || (moreOpen && !MAIN_TOOLS.includes(t.id)) || topActive(t.id)).map((t) => { const label = t.id === "pen" && tool === "highlighter" ? "Textmarker" : t.label; return <button key={t.id} type="button" title={label + (topActive(t.id) && t.id !== "lab" && t.id !== "func" ? " – nochmal antippen blendet die Optionen ein/aus" : "")} aria-label={label} aria-pressed={topActive(t.id)} data-active={topActive(t.id) || undefined} className={"xnts-tools__btn" + (MAIN_TOOLS.includes(t.id) ? "" : " is-extra")} onClick={() => pickTop(t.id)}>{topIcon(t.id)}</button>; })}
+          {TOP_TOOLS.filter((t) => MAIN_TOOLS.includes(t.id) || (toolsOpen && !MAIN_TOOLS.includes(t.id)) || topActive(t.id)).map((t) => { const label = t.id === "pen" && tool === "highlighter" ? "Textmarker" : t.label; return <button key={t.id} type="button" title={label + (topActive(t.id) && t.id !== "lab" && t.id !== "func" ? " – nochmal antippen blendet die Optionen ein/aus" : "")} aria-label={label} aria-pressed={topActive(t.id)} data-active={topActive(t.id) || undefined} className={"xnts-tools__btn" + (MAIN_TOOLS.includes(t.id) ? "" : " is-extra")} onClick={() => pickTop(t.id)}>{topIcon(t.id)}</button>; })}
           <span ref={functionMenuTriggerRef} className="notiz-toolbar__menu-trigger">
-            <button type="button" className="xnts-tools__btn" onClick={() => { if (!moreOpen) { setMoreOpen(true); setNavOpen(false); } else { setFunctionMenuOpen((v) => !v); setViewMenuOpen(false); } }} aria-haspopup="true" aria-expanded={moreOpen} aria-controls={`${toolbarId}-function`} aria-pressed={functionMenuOpen}
-              title={moreOpen ? "Mehr: Papier, Importieren, PDF/Bild exportieren, Drucken" : "Mehr Werkzeuge: Notizzettel, Labor, Funktion, Laser"} aria-label="Mehr">
+            <button type="button" className="xnts-tools__btn" onClick={() => { setNavOpen(false); if (!toolsOpen) setMoreOpen(true); else { setFunctionMenuOpen((v) => !v); setViewMenuOpen(false); } }} aria-haspopup="true" aria-expanded={allTools ? functionMenuOpen : moreOpen} aria-controls={`${toolbarId}-function`} aria-pressed={functionMenuOpen}
+              title={toolsOpen ? "Mehr: Papier, Importieren, PDF/Bild exportieren, Drucken" : "Mehr Werkzeuge: Notizzettel, Labor, Funktion, Laser"} aria-label="Mehr">
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>
             </button>
           </span>
-          {moreOpen && <button type="button" className="xnts-tools__btn xnts-bar__close" onClick={() => { setMoreOpen(false); setFunctionMenuOpen(false); }} aria-label="Weitere Werkzeuge einklappen" title="Einklappen">‹</button>}
+          {moreOpen && !allTools && <button type="button" className="xnts-tools__btn xnts-bar__close" onClick={() => { setMoreOpen(false); setFunctionMenuOpen(false); }} aria-label="Weitere Werkzeuge einklappen" title="Einklappen">‹</button>}
         </div>}
-        {inlineCtx && <div className="xnts-ctx__inner xnts-bar__ctx" role="toolbar" aria-label="Optionen des Werkzeugs" onPointerDown={(e) => e.stopPropagation()}>{ctxContent()}</div>}
-        </div>
-        {/* Rechts: Rückgängig/Wiederholen, Zoom, Titel, Mikrofon (Auftrag 17.12., B1) */}
-        <div className="xnts-bar__right">
-        {pdfDeleteMode && <button className={btn(true) + " notiz-toolbar__pdf-delete"} aria-pressed onClick={togglePdfDeleteMode} title="Löschmodus beenden – PDF-Seiten sind dann wieder geschützt">🗑 Beenden</button>}
         {canEdit && <div className="xnts-bar__group xnts-bar__hist" role="group" aria-label="Rückgängig und Wiederholen">
           <button type="button" className="xnts-tools__btn" onClick={undo} disabled={!canUndo} title="Rückgängig (Strg+Z)" aria-label="Rückgängig">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
@@ -4478,6 +4502,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
           </button>
         </div>}
+        {inlineCtx && <div className="xnts-ctx__inner xnts-bar__ctx" role="toolbar" aria-label="Optionen des Werkzeugs" onPointerDown={(e) => e.stopPropagation()}>{ctxContent()}</div>}
+        </div>
+        {/* Rechts: Zoom, Titel, Mikrofon. Rückgängig/Wiederholen stehen mittig direkt neben ⋯ (Wunsch 17.12.) */}
+        <div className="xnts-bar__right">
+        {pdfDeleteMode && <button className={btn(true) + " notiz-toolbar__pdf-delete"} aria-pressed onClick={togglePdfDeleteMode} title="Löschmodus beenden – PDF-Seiten sind dann wieder geschützt">🗑 Beenden</button>}
         <div className="xnts-zoom xnts-bar__zoom" role="group" aria-label="Zoom" data-open={zoomOpen || undefined}>
           {zoomOpen && <button type="button" onClick={() => setZoom(zoomRef.current / 1.25)} aria-label="Verkleinern" title="Verkleinern"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3.5 8h9" /></svg></button>}
           <button type="button" className="xnts-zoom__value" aria-expanded={zoomOpen} onClick={() => setZoomOpen((v) => !v)} aria-label={`Zoomstufe ${Math.round(zoom * 100)} Prozent – antippen für Zoom-Knöpfe`} title="Zoom: antippen für − / + / Seitenbreite">{Math.round(zoom * 100)} %</button>
@@ -4507,7 +4536,18 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           </span>}
         </div>
       </header>
-      {!focus && (viewMenuOpen || functionMenuOpen || (!inlineCtx && canEdit && ctxOpen && ctxContent())) && <div className="xnts-subbar">
+      {!focus && (navOpen || viewMenuOpen || functionMenuOpen || (!inlineCtx && canEdit && ctxOpen && ctxContent())) && <div className="xnts-subbar">
+          {!focus && navOpen && <div className="xnts-ctx xnts-ctx--row" onPointerDown={(e) => e.stopPropagation()}><div className="xnts-ctx__inner xnts-bar__menurow" role="group" aria-label="Menü">
+            {onLibrary && homeMode && <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => onLibrary(true)} title="Zum Startbildschirm" aria-label="Zum Startbildschirm"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" /></svg><span>Start</span></button>}
+            {onLibrary && !homeMode && <button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-pressed={libraryOpen} onClick={() => onLibrary(!libraryOpen)} title={libraryOpen ? "Bibliothek ausblenden" : "Bibliothek anzeigen"} aria-label={libraryOpen ? "Bibliothek ausblenden" : "Bibliothek anzeigen"}><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16.5 4.5l3.5-.9 3 15.6-3.5.9z" /></svg><span>Bibliothek</span></button>}
+            <button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-pressed={sidebar} onClick={() => { setSidebar((v) => !v); setFunctionMenuOpen(false); }} title={sidebar ? "Seitenansicht ausblenden" : "Seitenansicht anzeigen"} aria-label="Seitenansicht ein- oder ausblenden">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg><span>Seiten</span>
+            </button>
+            <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => { setViewMenuOpen(false); setFunctionMenuOpen(false); setNavOpen(false); setFocus(true); }} title="Fokusmodus – alle Leisten ausblenden (Esc beendet)" aria-label="Fokusmodus">{focusIcon}<span>Fokus</span></button>
+            <span ref={viewMenuTriggerRef} className="notiz-toolbar__menu-trigger"><button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-expanded={viewMenuOpen} aria-controls={`${toolbarId}-view`} onClick={() => { setNavOpen(false); setViewMenuOpen((v) => !v); setFunctionMenuOpen(false); }} title="Ansicht: Zoomstufen und Bereiche">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="6" /><path d="m20 20-4.2-4.2" /></svg><span>Ansicht</span></button></span>
+            <button type="button" className="xnts-tools__btn xnts-bar__labeled notiz-toolbar__settings" aria-pressed={settingsOpen} onClick={() => { setNavOpen(false); setSettingsOpen(!settingsOpen); }} aria-expanded={settingsOpen} aria-controls="notizraum-settings" title="Einstellungen" aria-label="Einstellungen"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg><span>Einstellungen</span></button>
+          </div></div>}
         {!focus && viewMenuOpen && <div className="xnts-ctx xnts-ctx--menu xnts-ctx--row" onPointerDown={(e) => e.stopPropagation()}>
           <div id={`${toolbarId}-view`} ref={viewMenuPanelRef} className="xnts-ctx__inner" role="group" aria-label="Ansicht einstellen">
             <div className="xnts-ctx__group" role="group" aria-label="Bereiche">
@@ -4533,7 +4573,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             {canEdit && <><div className="xnts-ctx__group" role="group" aria-label="Papier">
               <span className="xnts-ctx__label">Papier</span>
               <select className="xnts-ctx__select" value={tpl} onChange={(e) => setTplState(e.target.value as Tpl)} aria-label="Papiervorlage">
-                <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="grid">Kariert</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
+                <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="gridL">Kariert (wie Goodnotes)</option><option value="grid">Kariert 5 mm</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
               </select>
             </div>
             <CtxSep /></>}
@@ -4564,14 +4604,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             </div></>}
           </div>
         </div>}
-        {canEdit && !viewMenuOpen && !functionMenuOpen && !inlineCtx && ctxOpen && ctxContent() && <div className="xnts-ctx xnts-ctx--row" role="toolbar" aria-label="Optionen des Werkzeugs" onPointerDown={(e) => e.stopPropagation()}>
+        {canEdit && !navOpen && !viewMenuOpen && !functionMenuOpen && !inlineCtx && ctxOpen && ctxContent() && <div className="xnts-ctx xnts-ctx--row" role="toolbar" aria-label="Optionen des Werkzeugs" onPointerDown={(e) => e.stopPropagation()}>
           <div className="xnts-ctx__inner">{ctxContent()}</div>
         </div>}
       </div>}
       </div>
 
 
-      <div className="relative flex flex-1 min-h-0">
+      <div className="xnts-stage relative flex flex-1 min-h-0">
         {labOpen && <LabBench onClose={() => setLabOpen(false)} onInsert={insertLabRecord} noteCircuit={circuitAnalysis} />}
         {sidebar && !focus && (
           <aside className={"notiz-page-sidebar shrink-0 overflow-auto bg-white border-r border-slate-200 p-2" + (pagesDragging ? " is-resizing" : "")} style={{ width: pagesWidth }} aria-label="Seiten" onContextMenu={(e) => e.preventDefault() /* kein Browser-Menü („Zurück“, „Drucken“ …) in der Seitenliste */}>
@@ -4586,7 +4626,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                   <button type="button" role="menuitem" className="xnts-pop__row" onClick={() => { setPagesMenu(false); setCtxOpen(true); setTool("space"); }}><b>⇕ Mehr Platz einfügen</b><small>tippen &amp; ziehen</small></button>
                   <label className="xnts-pop__row" role="menuitem"><b>▦ Papiervorlage</b>
                     <select className="xnts-ctx__select" value={tpl} onChange={(e) => { setTplState(e.target.value as Tpl); setPagesMenu(false); }} aria-label="Papiervorlage">
-                      <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="grid">Kariert</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
+                      <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="gridL">Kariert (wie Goodnotes)</option><option value="grid">Kariert 5 mm</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
                     </select></label>
                 </div></Layer>}
               </span>}</div>
@@ -4648,9 +4688,6 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           </div>; })()}
         <div className="relative flex flex-1 min-w-0">
         <canvas ref={laserCv} className="xnts-laser-layer" aria-hidden="true" />
-        {canEdit && !focus && <div className="xnts-sidetools" style={{ left: `max(8px, calc(50% - ${Math.round((PAGE_W * zoom) / 2)}px - 90px))` }}>
-          <button type="button" className="xnts-sidetools__space" aria-pressed={tool === "space"} onClick={() => { setCtxOpen(true); if (tool === "space") pickTool("pen"); else setTool("space"); }} title="Mehr Platz einfügen: auf die Seite tippen und nach unten ziehen" aria-label="Mehr Platz einfügen">{toolIcon("space")}</button>
-        </div>}
         {focus && <div className={"xnts-focusbar" + (focusMini ? " is-mini" : "") + (focusMenu || colorMenu?.startsWith("focus") ? " has-pop" : "")} role="toolbar" aria-label="Fokus-Leiste">
           {!focusMini && onLibrary && <span className="xnts-focusbar__wrap">
             <button type="button" aria-expanded={focusMenu === "lib"} title="Bibliothek – Ansicht wählen" aria-label="Bibliothek – Ansicht wählen" onClick={() => setFocusMenu(focusMenu === "lib" ? null : "lib")}>
@@ -4701,7 +4738,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </div>}
         <div ref={scRef} className="xnts-canvas-scroll flex-1 min-w-0 overflow-auto relative" style={{ touchAction: IS_IOS ? "pan-x pan-y" : "none", WebkitOverflowScrolling: "touch", cursor: tool === "laser" ? "none" : readOnly ? "grab" : tool === "lasso" ? "crosshair" : tool === "eraser" ? "none" : tool === "text" ? "text" : tool === "sticky" ? "copy" : tool === "space" ? "row-resize" : "default" }}
           onDragEnter={onDragEnterExt} onDragOver={onDragOverExt} onDragLeave={onDragLeaveExt} onDrop={onDropExt}
-          onPointerDownCapture={(e) => { if (selImg && !(e.target as Element).closest?.(".xnts-img")) setSelImg(null); if (e.pointerType !== "mouse" || e.buttons === 1) restBar(); }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+          onPointerDownCapture={(e) => { if (selImg && !(e.target as Element).closest?.(".xnts-img")) setSelImg(null); }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
           onPointerLeave={(e) => { if (e.pointerType !== "touch" && !gestureOn.current && hover.current) { hover.current = null; schedule(); } }}
           onLostPointerCapture={(e) => { if (e.pointerType !== "touch" && gestureOn.current && e.pointerId === penPointer.current) finishDangling(e); }}
           onContextMenu={(e) => e.preventDefault() /* Stift-Seitentaste und „Gedrückt halten“ unter Windows öffnen sonst das Kontextmenü und brechen den Strich ab */}
@@ -4913,7 +4950,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             <section className="notiz-settings-section">
               <h3>Zwischenraum</h3><label htmlFor="settings-template">Papierlayout</label>
               <select id="settings-template" disabled={readOnly} value={tpl} onChange={(e) => setTplState(e.target.value as Tpl)} className="notiz-settings-select">
-                <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="grid">Kariert</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
+                <option value="blank">Blanko</option><option value="lined">Liniert</option><option value="gridL">Kariert (wie Goodnotes)</option><option value="grid">Kariert 5 mm</option><option value="dots">Punktraster</option><option value="mm">Millimeter</option>
               </select><p>Gilt für eingefügte Schreibflächen zwischen PDF-Seiten. Das Raster bleibt an der Seite verankert.</p>
               <label className="notiz-check-row"><input type="checkbox" checked={pageMarkers} onChange={(e) => setPageMarkers(e.target.checked)} /><span><strong>A4-Seitengrenzen anzeigen</strong><small>Zeigt wie das Ende eines Blatts, wo eine neue A4-Druckseite beginnt. Genau dort trennt auch der Druck; PDF-Seiten werden einzeln gedruckt.</small></span></label>
             </section>

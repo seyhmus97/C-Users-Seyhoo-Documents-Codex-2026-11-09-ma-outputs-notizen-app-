@@ -2238,14 +2238,6 @@ html[data-look] .notiz-toolbar .xnts-bar__status .notiz-toolbar__title { overflo
 .xnts-bar__dot.is-ok { background: #34c759; }
 .xnts-bar__dot.is-bad { background: #ff3b30; box-shadow: 0 0 0 3px rgba(255, 59, 48, .2); }
 .xnts-bar__saved { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-/* Ruhezustand: nur aktives Werkzeug, Rückgängig/Wiederholen, Zoom und Titel – Höhe bleibt gleich */
-html[data-look] .notiz-toolbar.xnts-bar { transition: box-shadow .2s, background-color .2s; }
-.notiz-toolbar.xnts-bar[data-idle="true"] .xnts-bar__tools > :not([data-active]),
-.notiz-toolbar.xnts-bar[data-idle="true"] .xnts-bar__inline,
-.notiz-toolbar.xnts-bar[data-idle="true"] .xnts-bar__ctx,
-.notiz-toolbar.xnts-bar[data-idle="true"] .xnts-rec__count { display: none !important; }
-html[data-look] .notiz-workspace .notiz-toolbar.xnts-bar[data-idle="true"] { background: color-mix(in srgb, var(--g-glass) 70%, transparent) !important; box-shadow: 0 4px 14px rgba(15, 23, 42, .08); }
-@media (hover: hover) { .notiz-toolbar.xnts-bar[data-idle="true"]:hover .xnts-bar__tools > * { display: grid !important; } }
 /* Zweite Zeile (Standard bzw. schmale Fenster und Menüs): liegt ÜBER dem Papier-Bereich, nie darüber – das Papier rutscht nach unten */
 .xnts-subbar { position: relative; z-index: 2; display: flex; justify-content: center; padding-top: 6px; }
 .xnts-ctx--row { position: relative !important; inset: auto !important; top: auto !important; width: 100%; pointer-events: auto; animation: xnts-slide .18s ease-out; }
@@ -2328,11 +2320,11 @@ html[data-look] .notiz-library button.bg-slate-900 { background: var(--g-accent)
 /* ── Einstellungen ── */
 html[data-look] .notiz-settings-panel { border-left: 1px solid var(--g-border) !important; background: var(--g-glass-strong) !important; color: var(--g-ink); -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur); }
 html[data-look] .notiz-settings-panel .text-blue-600 { color: var(--g-accent-text) !important; }
-html[data-look="graphit"] .notiz-settings-panel :is(p, small, label) { color: #d1d1d6; }
+html[data-tone="dark"] .notiz-settings-panel :is(p, small, label) { color: #d1d1d6; }
 .xnts-look { display: grid; gap: 10px; }
 .xnts-look__themes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .xnts-look__theme { display: grid; gap: 2px; padding: 8px; border: 1px solid rgba(0, 0, 0, .1); border-radius: 14px; background: rgba(255, 255, 255, .5); color: inherit; text-align: left; }
-html[data-look="graphit"] .xnts-look__theme { border-color: rgba(255, 255, 255, .14); background: rgba(255, 255, 255, .05); }
+html[data-tone="dark"] .xnts-look__theme { border-color: rgba(255, 255, 255, .14); background: rgba(255, 255, 255, .05); }
 .xnts-look__theme[aria-checked="true"] { border-color: var(--g-accent, #0a84ff); box-shadow: 0 0 0 3px var(--g-accent-soft, rgba(10,132,255,.18)); }
 .xnts-look__theme strong { font-size: 13px; }
 .xnts-look__theme small { font-size: 11px; opacity: .7; }
@@ -2346,7 +2338,7 @@ html[data-look="graphit"] .xnts-look__theme { border-color: rgba(255, 255, 255, 
 .xnts-look__accent[aria-checked="true"] { box-shadow: 0 0 0 2px #fff, 0 0 0 4px currentColor, inset 0 0 0 1px rgba(0,0,0,.12); color: #fff; outline: 2px solid var(--g-ink, #1d1d1f); outline-offset: 3px; }
 .xnts-look__seg { display: grid; gap: 6px; }
 .xnts-look__seg button { display: grid; gap: 1px; padding: 8px 10px; border: 1px solid rgba(0, 0, 0, .1); border-radius: 12px; text-align: left; color: inherit; }
-html[data-look="graphit"] .xnts-look__seg button { border-color: rgba(255, 255, 255, .14); }
+html[data-tone="dark"] .xnts-look__seg button { border-color: rgba(255, 255, 255, .14); }
 .xnts-look__seg button[aria-checked="true"] { border-color: var(--g-accent, #0a84ff); background: var(--g-accent-soft, rgba(10,132,255,.1)); }
 .xnts-look__seg small { font-size: 11px; opacity: .7; }
 .xnts-look__note { margin: 0; font-size: 11px; opacity: .7; }
@@ -2379,7 +2371,7 @@ html[data-look] .xnts-img.is-selected { outline-color: var(--g-accent); }
 html[data-look] .xnts-home { background: var(--g-bg); color: var(--g-ink); }
 html[data-look] .xnts-home__bar { height: auto; min-height: 56px; margin: 10px 12px 0; padding: 6px 10px 6px 16px; padding-top: max(6px, env(safe-area-inset-top)); border: 1px solid var(--g-border); border-radius: 18px; background: var(--g-glass); color: var(--g-ink); -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur); box-shadow: var(--g-shadow); }
 html[data-look] .xnts-home__logo { height: 24px; filter: none; opacity: 1; }
-html[data-look="graphit"] .xnts-home__logo { filter: brightness(0) invert(1); }
+html[data-tone="dark"] .xnts-home__logo { filter: brightness(0) invert(1); }
 html[data-look] .xnts-home__search { background: var(--g-chip); }
 html[data-look] .xnts-home__search input::placeholder { color: var(--g-muted); }
 html[data-look] .xnts-home__iconbtn { background: transparent; color: var(--g-ink); }
@@ -2393,7 +2385,7 @@ html[data-look] .xnts-home__hello h1 { font-family: -apple-system, "SF Pro Displ
 html[data-look] .xnts-home__continue { border: 1px solid var(--g-border); background: var(--g-glass-strong); -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur); box-shadow: var(--g-shadow); }
 html[data-look] .xnts-home__continue-text small { color: var(--g-accent-text); }
 html[data-look] .xnts-home__crumbs button[aria-current="page"] { background: var(--g-accent-soft); color: var(--g-accent-text); }
-html[data-look="graphit"] .xnts-home__crumbs button[aria-current="page"] { color: var(--g-ink); }
+html[data-tone="dark"] .xnts-home__crumbs button[aria-current="page"] { color: var(--g-ink); }
 html[data-look] .xnts-home__add button { border-color: var(--g-line); }
 html[data-look] .xnts-home__add button.is-primary { background: var(--g-accent); }
 html[data-look] .xnts-home__tile:hover { background: var(--g-chip); }
@@ -2460,7 +2452,7 @@ html[data-look] .xnts-actionbar button.rounded-full { width: 40px; height: 40px;
 html[data-look] .xnts-actionbar .text-slate-600 { color: var(--g-muted); }
 html[data-look] .notiz-app .xnts-home { background: var(--g-bg) !important; color: var(--g-ink) !important; }
 html[data-look] .notiz-app .xnts-home__crumbs button[aria-current="page"] { background: var(--g-accent-soft) !important; color: var(--g-accent-text) !important; }
-html[data-look="graphit"] .notiz-app .xnts-home__crumbs button[aria-current="page"] { color: var(--g-ink) !important; }
+html[data-tone="dark"] .notiz-app .xnts-home__crumbs button[aria-current="page"] { color: var(--g-ink) !important; }
 html[data-look] .notiz-app .xnts-home__continue { background: var(--g-glass-strong) !important; }
 html[data-look] .xnts-ctx__inner .xnts-ctx__slider span { color: var(--g-ink); }
 html[data-look] .xnts-ctx__inner .xnts-ctx__slider input { accent-color: var(--g-accent); }
@@ -2488,7 +2480,7 @@ html[data-look] :is(.xnts-pop, .notiz-library-more-menu, .notiz-entry-menu) :is(
 html[data-look] :is(.notiz-library-more-menu, .notiz-entry-menu) button { color: inherit; }
 html[data-look] :is(.notiz-library-more-menu, .notiz-entry-menu) > button:is(:hover, :focus-visible) { background: var(--g-accent-soft); }
 html[data-look] .notiz-entry-menu > button.is-danger { color: #ff453a; }
-html[data-look="klar"] .notiz-entry-menu > button.is-danger, html[data-look="perlmutt"] .notiz-entry-menu > button.is-danger, html[data-look="gold"] .notiz-entry-menu > button.is-danger { color: #b91c1c; }
+html[data-tone="light"] .notiz-entry-menu > button.is-danger { color: #b91c1c; }
 html[data-look] :is(.notiz-entry-menu__head, .notiz-entry-menu__icon) { background: var(--g-pop-chip); }
 html[data-look] .notiz-entry-menu__sep { background: var(--g-pop-line); }
 html[data-look] .xnts-pop :is(.xnts-pop__edit, .xnts-pop__restore, .xnts-mixer__btn:not(.is-primary), .xnts-csliders__hex) { border-color: color-mix(in srgb, var(--g-pop-ink) 30%, transparent); color: inherit; }
@@ -2545,3 +2537,156 @@ html[data-look] .notiz-toolbar .xnts-tools__btn:disabled { opacity: .45; }
 .xnts-look__range small { display: flex; justify-content: space-between; margin-top: -4px; font-size: 11px; color: var(--g-muted, #5c5c60); }
 /* B1 schmal (iPad hochkant, geteilte Ansicht): Knöpfe enger, damit die ausgeklappte Gruppe nicht über den Rand ragt */
 @media (max-width: 900px) { html[data-look] .notiz-workspace .notiz-toolbar.xnts-bar { column-gap: 2px; padding: 0 4px !important; } html[data-look] .xnts-bar__center, html[data-look] .xnts-bar__right, html[data-look] .notiz-toolbar .xnts-tools { gap: 0; } html[data-look] .notiz-toolbar .xnts-tools__btn { min-width: 32px; padding: 0 4px; } html[data-look] .notiz-toolbar .xnts-zoom .xnts-zoom__value { min-width: 46px !important; } }
+
+/* ═══ Version 1.0.33 (Auftrag 17.12.2026, Nachmittag): Glas über dem Papier, Kompakt/Standard, Stifte, dunkle Themen ═══ */
+/* Dunkle und helle Themen: gemeinsame Linien/Flächen. Die Farben selbst setzt look.ts (applyLook). */
+html[data-tone="dark"] {
+  color-scheme: dark;
+  --g-border: rgba(255, 255, 255, .16); --g-line: color-mix(in srgb, var(--g-ink) 14%, transparent); --g-chip: color-mix(in srgb, var(--g-ink) 13%, transparent);
+  --g-pop-line: color-mix(in srgb, var(--g-ink) 18%, transparent); --g-pop-chip: color-mix(in srgb, var(--g-ink) 12%, transparent);
+  --g-pop-solid: color-mix(in srgb, var(--g-ink) 34%, var(--g-bg)); --g-pop-edge: rgba(255, 255, 255, .18); --g-swatch-edge: rgba(255, 255, 255, .9);
+  --g-shadow: 0 10px 30px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .14);
+  --g-accent-text: color-mix(in srgb, var(--g-accent) 45%, #fff);
+  --g-rim-hi: rgba(255, 255, 255, .62); --g-rim-lo: rgba(255, 255, 255, .1); --g-rim-in: rgba(255, 255, 255, .22); --g-drop: rgba(0, 0, 0, .3); --g-sheen: 24%;
+}
+html[data-tone="dark"][data-look="graphit"] { --g-muted: #b4b4b9; }
+html[data-tone="light"] {
+  color-scheme: light;
+  --g-border: rgba(255, 255, 255, .9); --g-line: color-mix(in srgb, var(--g-ink) 13%, transparent); --g-chip: color-mix(in srgb, var(--g-ink) 8%, transparent);
+  --g-pop-line: color-mix(in srgb, var(--g-ink) 15%, transparent); --g-pop-chip: color-mix(in srgb, var(--g-ink) 9%, transparent);
+  --g-pop-solid: #fff; --g-pop-edge: rgba(255, 255, 255, .9); --g-swatch-edge: color-mix(in srgb, var(--g-ink) 45%, transparent);
+  --g-shadow: 0 10px 30px color-mix(in srgb, var(--g-ink) 16%, transparent), inset 0 1px 0 rgba(255, 255, 255, .9);
+  --g-rim-hi: #fff; --g-rim-lo: rgba(255, 255, 255, .45); --g-rim-in: rgba(255, 255, 255, .85); --g-drop: rgba(15, 23, 42, .18); --g-sheen: 75%;
+}
+
+/* Die Leiste liegt im Fluss über dem Papierbereich: Das Papier beginnt immer darunter und wird nie verdeckt.
+   Hinter den Glaskapseln liegt ein weicher Farbverlauf des Themas – der schimmert durch das Glas. */
+html[data-look] .notiz-workspace .xnts-topbar.xnts-topbar {
+  position: relative; z-index: 36; padding: 10px 12px 9px;
+  background: radial-gradient(60% 160% at 22% -20%, color-mix(in srgb, var(--g-accent) 42%, transparent), transparent 70%),
+    radial-gradient(50% 170% at 80% 120%, color-mix(in srgb, var(--g-accent) 30%, transparent), transparent 72%),
+    radial-gradient(34% 120% at 55% 0%, color-mix(in srgb, #fff 26%, transparent), transparent 75%), var(--g-bg) !important;
+}
+html[data-tone="dark"] .notiz-workspace .xnts-topbar.xnts-topbar { border-bottom: 1px solid rgba(255, 255, 255, .08) !important; }
+
+/* Liquid Glass: drei Kapseln. Klarer Kern, heller Lichtrand (oben links / unten rechts), Lichtsaum innen, weicher Schlagschatten. */
+html[data-look] .notiz-workspace .notiz-toolbar.xnts-bar.xnts-bar,
+html[data-look] .notiz-workspace[data-theme] .xnts-topbar > .notiz-toolbar.xnts-bar.xnts-bar {
+  padding: 0 !important; border: 0 !important; background: transparent !important; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; column-gap: 10px;
+}
+html[data-look] :is(.xnts-bar__nav, .xnts-bar__center, .xnts-bar__right, .xnts-subbar .xnts-ctx__inner) {
+  position: relative; border: 0 !important; border-radius: 26px; background: var(--g-glass) !important; color: var(--g-ink); pointer-events: auto;
+  -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur);
+  background-image: linear-gradient(180deg, color-mix(in srgb, #fff calc(var(--g-fx, .8) * var(--g-sheen)), transparent), transparent 46%, color-mix(in srgb, #fff calc(var(--g-fx, .8) * var(--g-sheen) * .5), transparent)) !important;
+  box-shadow: 0 2px 7px var(--g-drop), 0 0 0 .5px var(--g-drop), /* klein, damit kein Schatten aufs Papier fällt */
+    inset 0 1px 1px color-mix(in srgb, var(--g-rim-in) calc(var(--g-fx, .8) * 100%), transparent),
+    inset 0 -10px 16px -12px color-mix(in srgb, var(--g-rim-in) calc(var(--g-fx, .8) * 100%), transparent),
+    inset 0 0 14px color-mix(in srgb, var(--g-rim-in) calc(var(--g-fx, .8) * 45%), transparent);
+}
+html[data-look] :is(.xnts-bar__nav, .xnts-bar__center, .xnts-bar__right, .xnts-subbar .xnts-ctx__inner)::before {
+  content: ""; position: absolute; inset: 0; z-index: 1; padding: 1.4px; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(150deg, var(--g-rim-hi), var(--g-rim-lo) 28%, var(--g-rim-lo) 68%, var(--g-rim-hi));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+html[data-look] :is(.xnts-bar__nav, .xnts-bar__center, .xnts-bar__right) { height: 52px; padding: 0 6px; }
+html[data-look] .xnts-bar__hist { gap: 0; padding: 0 0 0 4px; border-right: 0; border-left: 1px solid var(--g-line); }
+html[data-look] .notiz-toolbar .xnts-tools__btn { border-radius: 19px; }
+html[data-look] .notiz-toolbar .xnts-zoom { border-radius: 19px; }
+html[data-look] .xnts-subbar { padding-top: 8px; }
+html[data-look] .xnts-subbar .xnts-ctx__inner { border-radius: 24px; }
+
+/* ☰ öffnet eine eigene Zeile – das Papier rutscht nach unten, nichts klappt über das Blatt */
+html[data-look] .xnts-bar__menurow { gap: 4px; }
+html[data-look] .xnts-bar__menurow .xnts-bar__labeled { height: 42px; padding: 0 14px; gap: 8px; border-radius: 19px; font-size: 14px; color: var(--g-ink); }
+html[data-look] .xnts-bar__menurow .xnts-bar__labeled:hover { background: var(--g-chip); }
+html[data-look] .xnts-bar__menurow .xnts-bar__labeled[aria-pressed="true"] { background: var(--g-accent); color: #fff; }
+html[data-look] .xnts-bar__menurow .xnts-bar__labeled span { display: inline; }
+
+/* Stifte: breiter, eigene Form je Art, doppelte Kontur aus PenGlyph.tsx; gewählter Stift steht höher + Akzentstrich */
+html[data-look] .xnts-tray { gap: 2px; padding: 0 4px; }
+html[data-look] .xnts-tray__pen { width: 44px; height: 60px; overflow: visible; clip-path: inset(-14px 0 0 0); border: 0 !important; border-radius: 0; }
+html[data-look] .xnts-tray__glyph { left: 2px; width: 40px; height: 62px; transform: translateY(15px); filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .35)) !important; }
+html[data-look] .xnts-tray__pen:hover .xnts-tray__glyph { transform: translateY(11px); }
+html[data-look] .xnts-tray__pen[aria-pressed="true"] .xnts-tray__glyph, html[data-look] .xnts-tray__pen[aria-pressed="true"]:hover .xnts-tray__glyph { transform: translateY(1px); }
+html[data-look] .xnts-tray__pen::after { content: ""; position: absolute; right: 6px; bottom: 0; left: 6px; height: 4px; border-radius: 4px 4px 0 0; background: transparent; }
+html[data-look] .xnts-tray__pen[aria-pressed="true"]::after { background: var(--g-accent); box-shadow: 0 0 0 1px rgba(255, 255, 255, .85); }
+html[data-look] .xnts-ctx__penset-dot { box-shadow: 0 0 0 1.5px var(--g-swatch-edge); }
+html[data-look] .xnts-ctx__penset > span:last-child, html[data-look] .xnts-ctx__stroke > span:last-child { opacity: .85; }
+html[data-look] .xnts-pop__pen-glyph { width: 24px; height: 36px; }
+html[data-look] .xnts-focusbar__pen-glyph { width: 22px; height: 34px; }
+
+/* Standard: zweite Zeile mit großen Stiften. Kompakt: alles in einer Zeile, kleinere Knöpfe. */
+html[data-look] .xnts-subbar .xnts-ctx__inner { min-height: 62px; padding: 0 14px; }
+html[data-look] .xnts-subbar .xnts-ctx__inner:has(.xnts-tray) { align-items: center; }
+html[data-look] .xnts-subbar .xnts-tray { align-self: flex-end; }
+html[data-look] .notiz-toolbar[data-layout="kompakt"] :is(.xnts-tools__btn) { min-width: 34px; height: 34px; padding: 0 5px; }
+html[data-look] .notiz-toolbar[data-layout="kompakt"] :is(.xnts-bar__nav, .xnts-bar__center, .xnts-bar__right) { height: 46px; padding: 0 5px; border-radius: 23px; }
+html[data-look] .notiz-workspace .notiz-toolbar.xnts-bar.xnts-bar[data-layout="kompakt"] { height: 46px; min-height: 46px; max-height: 46px; column-gap: 8px; }
+html[data-look] .notiz-toolbar[data-layout="kompakt"] .xnts-tools { gap: 0; }
+html[data-look] .notiz-toolbar[data-layout="kompakt"] .xnts-zoom .xnts-zoom__value { min-width: 48px !important; height: 34px; padding: 0 4px; }
+html[data-look] .notiz-toolbar[data-layout="kompakt"] .xnts-bar__status .notiz-toolbar__title { display: none; }
+html[data-look] .notiz-toolbar .xnts-bar__ctx { flex: 0 1 auto; align-self: stretch; overflow: auto hidden; gap: 3px; margin: 0; padding: 0 4px 0 6px; border-left: 1px solid var(--g-line); scrollbar-width: none; background: transparent !important; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+html[data-look] .notiz-toolbar .xnts-bar__ctx :is(.xnts-ctx__hint, .xnts-ctx__info, .xnts-ctx__label, .xnts-ctx__penset-mode) { display: none; }
+html[data-look] .notiz-toolbar .xnts-bar__ctx .xnts-ctx__group { gap: 3px; }
+html[data-look] .notiz-toolbar .xnts-bar__ctx .xnts-ctx__sep { margin: 0 2px; }
+html[data-look] .notiz-toolbar .xnts-bar__ctx .xnts-tray { gap: 0; padding: 0; }
+html[data-look] .notiz-toolbar .xnts-bar__ctx .xnts-tray__pen { width: 34px; height: 46px; clip-path: inset(0); }
+html[data-look] .notiz-toolbar .xnts-bar__ctx .xnts-tray__glyph { left: 1px; width: 32px; height: 50px; transform: translateY(12px); }
+html[data-look] .notiz-toolbar .xnts-bar__ctx .xnts-tray__pen[aria-pressed="true"] .xnts-tray__glyph { transform: translateY(5px); }
+html[data-look] .notiz-toolbar .xnts-bar__ctx .xnts-tray__add { width: 26px; height: 26px; font-size: 15px; }
+html[data-look] .notiz-toolbar .xnts-bar__ctx .xnts-ctx__slot { width: 25px; height: 25px; }
+html[data-look] .notiz-toolbar .xnts-bar__ctx .xnts-ctx__penset { height: 32px; padding: 0 7px; gap: 4px; }
+html[data-look] .notiz-toolbar .xnts-bar__ctx .xnts-ctx__preview { width: 40px; height: 24px; }
+/* Kompakt auf 11-Zoll-iPads quer (1180 px): enger, sonst ragt die rechte Kapsel aus dem Bild */
+html[data-look] .notiz-toolbar[data-layout="kompakt"][data-tight] .xnts-tools__btn { min-width: 30px; padding: 0 3px; }
+html[data-look] .notiz-workspace .notiz-toolbar.xnts-bar.xnts-bar[data-layout="kompakt"][data-tight] { column-gap: 6px; }
+html[data-look] .notiz-toolbar[data-tight] .xnts-bar__ctx .xnts-tray__pen { width: 30px; }
+html[data-look] .notiz-toolbar[data-tight] .xnts-bar__ctx .xnts-tray__glyph { left: 0; width: 30px; }
+html[data-look] .notiz-toolbar[data-tight] .xnts-bar__ctx .xnts-ctx__sep { margin: 0; }
+html[data-look] .notiz-toolbar[data-tight] .xnts-bar__ctx .xnts-ctx__penset > svg { display: none; }
+/* Kompakt in schmalen Fenstern: niedrige zweite Zeile */
+html[data-look] .xnts-topbar[data-layout="kompakt"] .xnts-subbar .xnts-ctx__inner { min-height: 50px; padding: 0 10px; border-radius: 22px; }
+html[data-look] .xnts-topbar[data-layout="kompakt"] .xnts-subbar .xnts-tray__pen { width: 36px; height: 48px; clip-path: inset(0); }
+html[data-look] .xnts-topbar[data-layout="kompakt"] .xnts-subbar .xnts-tray__glyph { left: 1px; width: 34px; height: 53px; transform: translateY(13px); }
+html[data-look] .xnts-topbar[data-layout="kompakt"] .xnts-subbar .xnts-tray__pen[aria-pressed="true"] .xnts-tray__glyph { transform: translateY(5px); }
+
+/* Lesbarkeit: Auswahl in Fenstern, Seitenliste, Einstellungen */
+/* Gewählte Linienart: Feld bleibt weiß wie die anderen (die Linie zeigt die echte Tintenfarbe, auch Schwarz), Auswahl = kräftiger Rahmen */
+html[data-look] .xnts-ctx__line[aria-pressed="true"] { background: #fff !important; box-shadow: 0 0 0 3px var(--g-accent), 0 0 0 4px rgba(255, 255, 255, .85); }
+html[data-tone="dark"] { --g-accent-soft: color-mix(in srgb, var(--g-accent) 36%, transparent); }
+html[data-look] .xnts-pop .xnts-pop__lines button[aria-pressed="true"] { background: color-mix(in srgb, var(--g-accent) 45%, transparent); box-shadow: inset 0 0 0 2px var(--g-accent); }
+html[data-look] .xnts-pop .xnts-pop__din :is(b, small) { justify-self: start; margin: 0; text-align: left; }
+html[data-look] .xnts-pop .xnts-pop__row, html[data-look] .xnts-pop .xnts-pop__row b { color: var(--g-pop-ink) !important; }
+html[data-look] .xnts-pop .xnts-pop__row[aria-checked="true"] { background: color-mix(in srgb, var(--g-accent) 32%, transparent); }
+html[data-look] .notiz-workspace .notiz-page-sidebar.bg-white { background: rgb(var(--g-pop-rgb)) !important; color: var(--g-ink) !important; border-color: var(--g-line) !important; }
+html[data-look] .notiz-page-sidebar__head { border-color: var(--g-line); }
+html[data-look] .notiz-page-sidebar__head small { font-size: 12px; color: var(--g-muted); opacity: 1; }
+html[data-look] .notiz-page-sidebar__item { min-height: 40px; font-size: 14px; color: var(--g-ink); }
+html[data-look] .notiz-page-sidebar__item:hover { background: var(--g-chip); }
+html[data-look] .notiz-page-sidebar__icon { opacity: 1; }
+html[data-look] .notiz-page-sidebar__act { width: 36px; height: 36px; font-size: 18px; color: var(--g-ink); opacity: .85; }
+html[data-look] .notiz-page-sidebar__act.is-danger { color: light-dark(#b91c1c, #ff8a80); opacity: 1; }
+html[data-look] .notiz-page-sidebar__entry.is-active { background: color-mix(in srgb, var(--g-accent) 24%, transparent); }
+html[data-look] .notiz-page-sidebar__move button { min-height: 34px; border-color: color-mix(in srgb, var(--g-ink) 35%, transparent); font-size: 12px; color: var(--g-ink); }
+html[data-look] .notiz-page-sidebar__move button:disabled { opacity: .5; }
+html[data-look] .xnts-sidetools__space { border: 1px solid color-mix(in srgb, var(--g-ink) 30%, transparent); }
+html[data-look] .notiz-toolbar .xnts-tools__btn:disabled { opacity: .55; }
+html[data-look] .notiz-workspace .notiz-settings-panel.notiz-settings-panel { background: rgb(var(--g-pop-rgb)) !important; color: var(--g-ink) !important; }
+html[data-look] .notiz-settings-panel :is(p, small), html[data-look] .notiz-settings-panel :is(.text-slate-500, .text-slate-400) { color: var(--g-muted) !important; opacity: 1; }
+html[data-look] .notiz-settings-panel :is(label, strong, h2, h3) { color: var(--g-ink); }
+html[data-look] .notiz-settings-panel .notiz-settings-section { border-color: var(--g-line); }
+html[data-look] .notiz-settings-panel .notiz-settings-select { border-color: color-mix(in srgb, var(--g-ink) 35%, transparent); background: var(--g-chip-solid); color: var(--g-ink); }
+html[data-look] .xnts-look__group { display: grid; gap: 6px; }
+html[data-look] .xnts-look__theme { border-color: var(--g-line); background: var(--g-chip); }
+html[data-look] .xnts-look__theme small { font-size: 12px; }
+html[data-look] .xnts-look__note { font-size: 12px; }
+html[data-look] .xnts-look__seg button { border-color: var(--g-line); }
+html[data-look] .xnts-look__seg button[aria-checked="true"], html[data-look] .xnts-look__theme[aria-checked="true"] { border-color: var(--g-accent); background: color-mix(in srgb, var(--g-accent) 24%, transparent); box-shadow: 0 0 0 2px var(--g-accent); }
+html[data-look] .xnts-home__look { max-height: calc(100dvh - 110px); overflow-y: auto; }
+
+@media (max-width: 900px) {
+  html[data-look] .notiz-workspace .xnts-topbar.xnts-topbar { padding: 8px 6px 6px; }
+  html[data-look] .notiz-workspace .notiz-toolbar.xnts-bar.xnts-bar { column-gap: 4px; }
+  html[data-look] :is(.xnts-bar__nav, .xnts-bar__center, .xnts-bar__right) { padding: 0 3px; }
+}

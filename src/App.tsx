@@ -134,7 +134,7 @@ export default function App() {
     return () => media.removeEventListener?.("change", update);
   }, []);
   const lookState = useLookState();
-  useEffect(() => { applyLook(lookState.look, lookState.accent, darkMode); }, [lookState.look, lookState.accent, darkMode]);
+  useEffect(() => { applyLook(lookState, darkMode); }, [lookState, darkMode]);
   useEffect(() => {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";
     try { localStorage.setItem("notizraum-theme", theme); } catch { /* app theme still works for this session */ }

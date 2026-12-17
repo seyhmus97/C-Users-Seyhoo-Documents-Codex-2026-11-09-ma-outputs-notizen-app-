@@ -7,7 +7,7 @@ export default function NewNoteDialog({ onCancel, onCreate }: { onCancel: () => 
   const [name, setName] = useState("");
   const [size, setSize] = useState<PaperSize>("A4");
   const [orient, setOrient] = useState<Orientation>("hoch");
-  const [paper, setPaper] = useState<PaperKind>("grid");
+  const [paper, setPaper] = useState<PaperKind>("gridL");
   const [usedTpl, setUsedTpl] = useState<string | null>(null);
   const [saveName, setSaveName] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -31,7 +31,8 @@ export default function NewNoteDialog({ onCancel, onCreate }: { onCancel: () => 
   const paperBg: Record<PaperKind, string> = {
     blank: "none",
     lined: "repeating-linear-gradient(transparent 0 7px, #cbd5e1 7px 8px)",
-    grid: "linear-gradient(90deg, #d6d7d9 1px, transparent 1px) 0 0/8px 8px, linear-gradient(#d6d7d9 1px, transparent 1px) 0 0/8px 8px",
+    gridL: "linear-gradient(90deg, #d6d7d9 1px, transparent 1px) 0 0/8px 8px, linear-gradient(#d6d7d9 1px, transparent 1px) 0 0/8px 8px",
+    grid: "linear-gradient(90deg, #d6d7d9 1px, transparent 1px) 0 0/5.4px 5.4px, linear-gradient(#d6d7d9 1px, transparent 1px) 0 0/5.4px 5.4px",
     dots: "radial-gradient(circle, #b8bcc4 0.8px, transparent 1px) 0 0/8px 8px",
     mm: "linear-gradient(90deg, #f0b9a8 1px, transparent 1px) 0 0/10px 10px, linear-gradient(#f0b9a8 1px, transparent 1px) 0 0/10px 10px, linear-gradient(90deg, #f8dcd2 1px, transparent 1px) 0 0/2px 2px, linear-gradient(#f8dcd2 1px, transparent 1px) 0 0/2px 2px",
   };

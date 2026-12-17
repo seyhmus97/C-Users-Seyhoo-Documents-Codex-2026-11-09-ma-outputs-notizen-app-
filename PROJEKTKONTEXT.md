@@ -59,6 +59,18 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.33 (17.12.2026, Glas über dem Papier, neue Themen, Kompakt, Stifte, Karo) – vom Projektinhaber ohne Vorlage freigegeben
+
+- **Liquid Glass:** Die Leiste besteht aus drei Glaskapseln (Menü · Werkzeuge mit Rückgängig/Wiederholen direkt neben ⋯, alles mittig · Zoom/Titel/Mikro) mit Lichtrand; dahinter liegt ein Farbverlauf des Themas, der durchschimmert. **Die Leiste verdeckt das Papier nie**: sie liegt im Fluss darüber, ☰ und Optionen öffnen eine eigene Zeile, „Mehr Platz“ ist vom Blatt in die Werkzeuge gewandert.
+- **Zwei-Finger-Zoom (normales iPad ruckelte):** Während der Geste wird die fertige Tintenebene von der Grafikkarte mitskaliert (`inkView`, `applyPinch`) statt alle Striche je Bild neu zu zeichnen; Strichumrisse werden gemerkt (`outlineCache`); beim Scrollen wird nur am Rand der Ebene nachgezeichnet (`followScroll`); PDF-Seiten rechnen nicht während der Geste (`pinchBusy`). Aussehen der Schrift pixelgleich geprüft. Safari-Seitenzoom ist im ganzen Arbeitsbereich aus.
+- **Kompakt/Standard:** Kompakt = alles in einer Zeile ab 1150 px Breite, also auch auf 11-Zoll-iPads quer (vorher erst ab 1600 px, deshalb auf dem iPad ohne Wirkung). Standard = große Stifte in der zweiten Zeile.
+- **Werkzeuge immer offen:** Ab 760 px sind alle Werkzeuge dauerhaft sichtbar; der Ruhezustand ist entfernt. „⋯“ öffnet direkt Papier/Import/Export/Drucken. 
+- **Stifte** neu gezeichnet (`PenGlyph.tsx`): breiter, eigene Form je Art, doppelte Kontur (außen hell, innen dunkel). Aussehen Farbe/Keramik/Linie bleibt wählbar.
+- **Themen:** neu Perlmutt dunkel, Gold dunkel; iPhone Pro: Burgund, Gletscher, Silber, Schwarz, Cosmic Orange, Tiefblau; MacBook: Himmelblau, Polarstern, Mitternacht, Space Schwarz, Rosé, Zitrus, Indigo. Farben sind eigene Annäherungen. Helles und dunkles Thema werden getrennt gemerkt (`xnts-look`, neu `xnts-look-dark`); `data-tone` am `<html>` = hell/dunkel. Kontrast prüft `tests/look.test.ts`.
+- **Karo:** neue Papierart `gridL` (28 px, am Goodnotes-Blatt des Nutzers gemessen: 27,9 px), Standard für neue Notizen. `grid` (19 px, 5 mm) bleibt; vorhandene Notizen werden nicht umgestellt, damit die Handschrift zum Raster passt.
+- Lesbarkeit: gewählte Linienart bleibt hell, Strichart-Vorschau, Auswahl in Fenstern, Seitenliste und Einstellungen in Themenfarben.
+- Am iPad zu prüfen: Zwei-Finger-Zoom und Scrollen in vollen Notizen und PDFs, Glas-Aussehen in Safari.
+
 ### Version 1.0.32 (17.12.2026, Leiste mittig, Fenster immer vorn, Glas-Regler – freigegebene Vorlage vom 17.12.)
 
 - **Fenster immer vorn:** Einstellungen/Darstellung, „…“-Menüs, Stift-, Farb-, Linienart-, Import- und Seitenfenster liegen in einer gemeinsamen obersten Ebene direkt unter `<body>` (`src/Layer.tsx`, `#xnts-layer`). Feste Reihenfolge: Inhalt < Leiste < Menü/Fenster < Dialog < Hinweis. Ordner, Notizen und Handschrift verdecken keine Fenster mehr.

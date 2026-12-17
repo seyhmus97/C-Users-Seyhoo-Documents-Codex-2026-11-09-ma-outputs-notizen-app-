@@ -7,7 +7,7 @@
  */
 export type PaperSize = "A5" | "A4" | "A3" | "Letter" | "Endlos";
 export type Orientation = "hoch" | "quer";
-export type PaperKind = "blank" | "lined" | "grid" | "dots" | "mm";
+export type PaperKind = "blank" | "lined" | "grid" | "gridL" | "dots" | "mm";
 export type PageFormat = { size: PaperSize; orient: Orientation };
 export type NoteTemplate = { id: string; name: string; size: PaperSize; orient: Orientation; paper: PaperKind };
 
@@ -18,7 +18,7 @@ export const SIZES: { id: PaperSize; label: string; mm: [number, number] }[] = [
   { id: "Letter", label: "US Letter", mm: [215.9, 279.4] }, { id: "Endlos", label: "Endlos", mm: [210, 297] },
 ];
 export const PAPERS: { id: PaperKind; label: string }[] = [
-  { id: "grid", label: "Kariert" }, { id: "lined", label: "Liniert" }, { id: "dots", label: "Punkte" }, { id: "mm", label: "Millimeter" }, { id: "blank", label: "Blanko" },
+  { id: "gridL", label: "Kariert" }, { id: "grid", label: "Karo 5 mm" }, { id: "lined", label: "Liniert" }, { id: "dots", label: "Punkte" }, { id: "mm", label: "Millimeter" }, { id: "blank", label: "Blanko" },
 ];
 
 /** Breite × Höhe in mm, passend zur Ausrichtung */
@@ -42,7 +42,7 @@ export const isFormat = (v: unknown): v is PageFormat => !!v && typeof v === "ob
 /* ───── Eigene Vorlagen (lokal gespeichert) ───── */
 const TPL_KEY = "xnts-note-templates";
 export const BUILTIN_TEMPLATES: NoteTemplate[] = [
-  { id: "tm", name: "TM-Übung", size: "A4", orient: "quer", paper: "grid" },
+  { id: "tm", name: "TM-Übung", size: "A4", orient: "quer", paper: "gridL" },
   { id: "vl", name: "Vorlesung", size: "A4", orient: "hoch", paper: "lined" },
   { id: "bt", name: "Bauteilskizze", size: "A3", orient: "quer", paper: "mm" },
 ];
