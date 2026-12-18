@@ -2780,3 +2780,52 @@ html[data-look] .xnts-home__look { max-height: calc(100dvh - 110px); overflow-y:
 .notiz-page-sidebar__audio button { flex: none; width: 28px; height: 28px; border: 0; border-radius: 50%; background: var(--xnts-violet, #5738df); color: #fff; cursor: pointer; }
 .notiz-page-sidebar__audio span { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .notiz-page-sidebar__audio audio { width: 100%; height: 32px; }
+/* ───────── 1.0.37: Desktop- & Laptop-Modus, Klicken & Tippen, Kommentare ───────── */
+.xnts-bar__sep { flex: none; width: 1px; height: 24px; margin: 0 4px; background: color-mix(in srgb, currentColor 22%, transparent); }
+.notiz-toolbar[data-desk] .xnts-bar__nav:not(:has(*)) { display: none; }
+html[data-look] .notiz-toolbar[data-desk] .xnts-bar__right { grid-row: 2; grid-column: 3; justify-self: end; }
+html[data-look] .notiz-toolbar[data-desk] .xnts-bar__center { grid-column: 2; }
+html[data-look] .notiz-toolbar[data-desk] .xnts-bar__menurow { grid-column: 1 / -1; justify-self: start; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+html[data-look] .notiz-toolbar[data-desk] .xnts-bar__menurow .xnts-bar__labeled { height: 38px; padding: 0 10px; gap: 6px; font-size: 13px; cursor: pointer; }
+html[data-look] .notiz-toolbar[data-desk] .xnts-bar__menurow label.xnts-bar__labeled { display: inline-flex; }
+@media (max-width: 1440px) { html[data-look] .notiz-toolbar[data-desk] .xnts-bar__menurow .xnts-bar__labeled { padding: 0 7px; gap: 4px; font-size: 12.5px; } html[data-look] .notiz-toolbar[data-desk] .notiz-toolbar__title { display: none; } }
+@media (max-width: 1240px) { html[data-look] .notiz-toolbar[data-desk] .xnts-bar__right { grid-row: 1; } html[data-look] .notiz-toolbar[data-desk] .xnts-bar__menurow { grid-column: 1 / 3; } html[data-look] .notiz-toolbar[data-desk] .notiz-toolbar__title { display: none; } html[data-look] .notiz-toolbar[data-desk] .xnts-bar__menurow .xnts-bar__labeled span { display: none; } html[data-look] .notiz-toolbar[data-desk] .xnts-bar__menurow .xnts-bar__labeled { min-width: 38px; justify-content: center; } }
+.notiz-toolbar[data-desk] .xnts-tools__btn:focus-visible, .xnts-cmt__pin:focus-visible { outline: 2px solid var(--g-accent, #0a84ff); outline-offset: 2px; }
+
+.xnts-caret { position: absolute; z-index: 22; width: 2px; background: var(--g-accent, #0a84ff); pointer-events: none; animation: xnts-caret 1s steps(1) infinite; }
+@keyframes xnts-caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .xnts-caret { animation: none; } }
+
+.xnts-cmt { position: absolute; z-index: 24; width: 0; height: 0; }
+.xnts-cmt__pin { position: absolute; left: -2px; top: -26px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50% 50% 50% 4px; background: #f5b400; color: #191620; box-shadow: 0 2px 6px rgb(0 0 0 / 28%); cursor: pointer; touch-action: manipulation; }
+.xnts-cmt__pin svg { width: 16px; height: 16px; fill: currentColor; opacity: .85; }
+.xnts-cmt__pin i { position: absolute; right: -6px; top: -6px; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 8px; background: #191620; color: #fff; font: 700 10px/16px Inter, system-ui, sans-serif; font-style: normal; }
+.xnts-cmt.is-active .xnts-cmt__pin { background: var(--g-accent, #5738df); color: #fff; transform: scale(1.12); }
+.xnts-cmt.is-done .xnts-cmt__pin { background: #c9c6cf; opacity: .8; }
+.xnts-cmt__pop { position: absolute; left: 34px; top: -26px; width: min(290px, 78vw); }
+.xnts-cmt__pop.is-left { left: auto; right: 10px; }
+.xnts-cmt-card { display: grid; gap: 6px; padding: 10px; border: 1px solid rgb(25 22 32 / 14%); border-left: 4px solid #f5b400; border-radius: 12px; background: #fffdf4; color: #191620; box-shadow: 0 6px 22px rgb(0 0 0 / 18%); font-size: 13px; text-align: left; }
+.xnts-cmts .xnts-cmt-card { box-shadow: 0 1px 3px rgb(0 0 0 / 10%); cursor: pointer; }
+.xnts-cmt-card.is-active { border-left-color: var(--g-accent, #5738df); box-shadow: 0 0 0 2px var(--g-accent, #5738df), 0 6px 22px rgb(0 0 0 / 16%); cursor: default; }
+.xnts-cmt-card.is-done { border-left-color: #a8a4b0; background: #f6f5f8; }
+.xnts-cmt-card.is-done textarea { color: #5d5866; }
+.xnts-cmt-card__head { display: flex; align-items: center; gap: 6px; }
+.xnts-cmt-card__head b { font-size: 12px; }
+.xnts-cmt-card__head small { flex: 1 1 auto; opacity: .65; font-size: 11px; }
+.xnts-cmt-card__head button { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 8px; background: rgb(25 22 32 / 7%); color: inherit; font-size: 14px; cursor: pointer; }
+.xnts-cmt-card__head button:hover { background: rgb(25 22 32 / 14%); }
+.xnts-cmt-card__head button.is-danger:hover { background: #fde2e2; color: #b91c1c; }
+.xnts-cmt-card textarea { width: 100%; min-height: 44px; padding: 6px 8px; border: 1px solid rgb(25 22 32 / 16%); border-radius: 8px; background: #fff; color: inherit; font: 14px/1.4 Inter, system-ui, sans-serif; resize: vertical; }
+.xnts-cmt-card__reply { padding: 6px 8px; border-radius: 8px; background: rgb(25 22 32 / 5%); }
+.xnts-cmt-card__reply small { display: block; opacity: .65; font-size: 11px; }
+.xnts-cmt-card__reply p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.xnts-cmt-card__answer { display: flex; gap: 4px; }
+.xnts-cmt-card__answer input { flex: 1 1 auto; min-width: 0; min-height: 34px; padding: 0 8px; border: 1px solid rgb(25 22 32 / 16%); border-radius: 8px; background: #fff; color: inherit; font: 13px Inter, system-ui, sans-serif; }
+.xnts-cmt-card__answer button { flex: none; width: 36px; border: 0; border-radius: 8px; background: var(--g-accent, #5738df); color: #fff; font-weight: 700; cursor: pointer; }
+.xnts-cmts { flex: none; display: flex; flex-direction: column; gap: 8px; width: 300px; padding: 10px; overflow-y: auto; border-left: 1px solid rgb(25 22 32 / 12%); background: color-mix(in srgb, var(--g-bg, #f4f1ea) 92%, #fff); color: var(--g-ink, #191620); }
+.xnts-cmts__head { display: flex; align-items: baseline; gap: 8px; }
+.xnts-cmts__head strong { font-size: 14px; }
+.xnts-cmts__head small { flex: 1 1 auto; opacity: .65; font-size: 11px; }
+.xnts-cmts__head button { border: 0; background: transparent; color: inherit; font-size: 15px; cursor: pointer; }
+.xnts-cmts__done { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+@media (max-width: 900px) { .xnts-cmts { width: 240px; } }

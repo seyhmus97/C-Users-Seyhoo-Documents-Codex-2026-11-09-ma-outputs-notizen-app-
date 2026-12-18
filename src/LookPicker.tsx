@@ -26,10 +26,11 @@ export default function LookPicker({ dark, onDark, showLayout = true }: { dark: 
       </button>)}
     </div>
     {showLayout && <>
-      <div className="xnts-look__label">Leiste</div>
+      <div className="xnts-look__label">Leiste und Gerät</div>
       <div className="xnts-look__seg" role="radiogroup" aria-label="Leistenform">
         <button type="button" role="radio" aria-checked={st.layout === "kompakt"} onClick={() => setBarLayout("kompakt")}><b>Kompakt</b><small>Alles in einer Zeile – mehr Platz fürs Papier</small></button>
         <button type="button" role="radio" aria-checked={st.layout === "standard"} onClick={() => setBarLayout("standard")}><b>Standard</b><small>Stifte und Farben groß in einer zweiten Zeile</small></button>
+        <button type="button" role="radio" aria-checked={st.layout === "desktop"} onClick={() => setBarLayout("desktop")}><b>🖥 Desktop & Laptop</b><small>Alle Leisten offen, Menü mit beschrifteten Knöpfen · mit der Maus irgendwo klicken und lostippen · Kommentare am Rand</small></button>
       </div>
     </>}
     <div className="xnts-look__label">Glas</div>

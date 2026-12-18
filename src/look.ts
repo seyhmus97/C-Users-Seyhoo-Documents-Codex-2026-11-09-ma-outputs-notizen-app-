@@ -8,7 +8,7 @@ import { useSyncExternalStore } from "react";
 /** tint = Glasfarbe „r, g, b“ und muted: nur bei den neueren Themen; die vier ersten stehen in style.css. */
 export type LookDef = { id: string; name: string; hint: string; group: "XNTS" | "iPhone Pro" | "MacBook"; dark: boolean; bg: string; ink: string; accent: string; tint?: string; muted?: string };
 export type Look = string;
-export type BarLayout = "kompakt" | "standard";
+export type BarLayout = "kompakt" | "standard" | "desktop"; // desktop: Desktop- & Laptop-Modus (1.0.37) – alle Leisten offen, Klicken & Tippen mit der Maus
 
 /** Gerätefarben sind eigene, für gute Lesbarkeit angepasste Annäherungen an die Farbnamen. */
 export const LOOKS: LookDef[] = [
@@ -51,7 +51,7 @@ let state = {
   look: ((): Look => { const l = LOOKS.find((x) => x.id === read(LOOK_KEY)); return l && !l.dark ? l.id : "klar"; })(),
   darkLook: ((): Look => { const l = LOOKS.find((x) => x.id === read(DARK_KEY)); return l?.dark ? l.id : "graphit"; })(),
   accent: ((): string => { const v = read(ACCENT_KEY); return v && (v === "auto" || /^#[0-9a-f]{6}$/i.test(v)) ? v : "auto"; })(),
-  layout: ((): BarLayout => (read(LAYOUT_KEY) === "standard" ? "standard" : "kompakt"))(),
+  layout: ((): BarLayout => { const v = read(LAYOUT_KEY); return v === "standard" || v === "desktop" ? v : "kompakt"; })(),
   glassAlpha: num(read(ALPHA_KEY), 20, 100, 60),
   glassFx: num(read(FX_KEY), 0, 100, 80),
 };

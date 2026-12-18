@@ -59,6 +59,24 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.37 (18.12.2026, Desktop- & Laptop-Modus, Klicken & Tippen, Kommentare) – vom Projektinhaber direkt beauftragt
+
+- **Desktop & Laptop** (Einstellungen → Darstellung → „Leiste und Gerät“, neuer Schlüsselwert `desktop` im bestehenden Schlüssel `xnts-bar-layout`):
+  - Alle Leisten bleiben offen: Menü, alle Werkzeuge, Werkzeugoptionen und Zoomknöpfe.
+  - Das Menü hat beschriftete Knöpfe mit Symbol: Start, Seiten, Fokus, Ansicht, Einstellungen, Importieren, Bild, Scannen, PDF, Drucken, Kommentar, Kommentare.
+  - In schmalen Fenstern bleiben nur die Symbole.
+- **iPad/Tablet bleibt kompakt:** „Kompakt“ und „Standard“ bleiben unverändert, und „Kompakt“ ist weiter die Voreinstellung. Neue Funktionen stecken dort in den vorhandenen Gruppen: Kommentar-Werkzeug bei den weiteren Werkzeugen, „💬 Kommentar“ in der Lasso-Leiste.
+- **Klicken & Tippen** (nur im Desktop-Modus, nur mit der Maus):
+  - Klick auf eine freie Stelle mit Stift oder Lasso setzt eine blinkende Schreibmarke. Wer lostippt, bekommt dort ein Textfeld. Esc entfernt die Marke.
+  - Vorhandene Textfelder lassen sich mit der Maus direkt anklicken und bearbeiten.
+  - Stift und Finger zeichnen weiter über Textfelder hinweg.
+- **Kommentare:** werden als Zettel mit dem neuen Feld `cmt` gespeichert. Sie wandern deshalb mit Seiten, Platz-Einfügen, Rückgängig und dem Speichern mit, und mit der Notiz werden sie gelöscht.
+  - **Desktop:** Leiste am rechten Rand mit allen Kommentaren nach Position. Jeder Kommentar hat Antworten, „✓ Erledigt“ und Löschen, und „Erledigte zeigen“ blendet Erledigtes ein. Neuer Kommentar mit Strg+Alt+M, an der Auswahl oder in der Bildmitte.
+  - **iPad:** kleine gelbe Sprechblase auf dem Papier. Antippen öffnet den Kommentar daneben.
+  - Ein leer gelassener neuer Kommentar verschwindet wieder.
+  - Kommentare werden nicht mitgedruckt oder exportiert.
+- **Nicht so:** Kommentare haben keine Namen und kein Teilen, weil es keine Anmeldung gibt. Sie sind lokal auf dem Gerät gespeichert und werden nicht synchronisiert.
+
 ### Version 1.0.36 (18.12.2026, Scanner, Diktat, Aufnahmen, Papierformate) – vom Projektinhaber direkt beauftragt
 
 - **Dokument scannen** (Import-Menü): Kamera oder mehrere Fotos aus der Galerie, z. B. Ausweis vorne und hinten. Die App findet die Ränder selbst; die vier Ecken lassen sich mit dem Finger nachziehen. Das Bild wird entzerrt (gerade gerückt).

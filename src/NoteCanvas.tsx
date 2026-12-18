@@ -57,7 +57,7 @@ const GRID_PX = 19, GRID_L_PX = 28, GRID_INK = (dark: boolean) => (dark ? "#3341
 /** Größter Maßstab (≤ want) für eine w×h-Zeichenfläche: iPadOS erlaubt höchstens 16,7 Mio. Pixel und 8192 px Kantenlänge. */
 const maxCanvasScale = (w: number, h: number, want: number) => Math.max(0.1, Math.min(want, 8192 / Math.max(1, w, h), Math.sqrt(16_000_000 / Math.max(1, w * h))));
 const PAGE_W = 794, MIN_GAP = 16, SPACE_STEP = 200, TAIL_GROW = 1200, MIN_Z = 0.25, MAX_Z = 8; // 25–800 %: feine Details beim Zeichnen (PDF-Raster bleibt bei 3× gedeckelt, Tinte bleibt scharf)
-type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "line" | "text" | "tape" | "laser" | "sticky" | "space";
+type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "line" | "text" | "tape" | "laser" | "sticky" | "space" | "comment";
 type TapeMode = "rechteck" | "gerade" | "drehung" | "freihand";
 // Shape, recognizeShape, stripEndHooks: siehe shapeRecognition.ts
 type Tpl = "blank" | "lined" | "grid" | "gridL" | "dots" | "mm"; // mm: Millimeterpapier (Vorlage „Neue Notiz“)
@@ -75,7 +75,9 @@ type ImageItem = { id: string; blockId: string; assetId: string; x: number; y: n
 /** Zuschnitt eines Bildes als Anteil des Originals (0–1) – zerstörungsfrei, „Zurücksetzen“ holt das ganze Bild zurück */
 type ImgCrop = { x: number; y: number; w: number; h: number }; // tint: Bild einfärben (z. B. kopierter PDF-Ausschnitt)
 /** Notizzettel: verschiebbar, einklappbar, eigene Farbe; x/y relativ zum Block wie Striche */
-type Sticky = { id: string; blockId: string; x: number; y: number; w: number; text: string; color: string; folded?: boolean; geo?: GeoData }; // geo: Geometrie-Objekt (Körper/Figur), x/y = Mittelpunkt
+type Sticky = { id: string; blockId: string; x: number; y: number; w: number; text: string; color: string; folded?: boolean; geo?: GeoData; cmt?: CommentData };
+/** Kommentar (1.0.37): als Zettel mit Feld „cmt“ gespeichert → wandert mit Seiten, Platz-Einfügen, Rückgängig und Speichern mit. x/y = Markierung. Nur lokal, ohne Konto (keine Namen). */
+type CommentData = { at: number; done?: true; replies?: { id: string; text: string; at: number }[] }; // geo: Geometrie-Objekt (Körper/Figur), x/y = Mittelpunkt
 /** Audioaufnahme zur Notiz; die Tondaten liegen in IndexedDB („audio:“+id) */
 type AudioClip = { id: string; name: string; at: number; dur: number; mime: string; blockId?: string }; // blockId: Seite, auf der man beim Aufnehmen war (Anzeige in der Seitenliste)
 type Snap = { strokes: Stroke[]; blocks: Block[]; texts: TextField[]; images: ImageItem[]; stickies?: Sticky[] };
@@ -797,12 +799,15 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const ro = new ResizeObserver(on); ro.observe(work);
     return () => ro.disconnect();
   }, []);
-  const [navOpen, setNavOpen] = useState(false), [moreOpen, setMoreOpen] = useState(false), [zoomOpen, setZoomOpen] = useState(false);
+  const [navOpen0, setNavOpen] = useState(false), [moreOpen, setMoreOpen] = useState(false), [zoomOpen0, setZoomOpen] = useState(false);
   // Kompakt: alles in einer Zeile, sobald es hineinpasst (iPad quer); darunter eine niedrige zweite Zeile
   // ab 1150 px (iPad 11" quer = 1180); unter 1280 px rücken die Knöpfe enger zusammen (data-tight), damit rechts nichts aus dem Bild ragt
   const wideBar = barW >= 1150;
+  // Desktop- & Laptop-Modus (Einstellungen → Leiste und Gerät): alle Leisten offen, Zoomknöpfe sichtbar, Werkzeugoptionen immer da
+  const desk = barLayout === "desktop";
   // Alle Werkzeuge bleiben immer sichtbar (Wunsch 17.12.); nur in sehr schmalen Fenstern klappt der Rest hinter ⋯
-  const allTools = barW >= 760, toolsOpen = moreOpen || allTools;
+  const navOpen = navOpen0 || desk, zoomOpen = zoomOpen0 || desk;
+  const allTools = barW >= 760 || desk, toolsOpen = moreOpen || allTools;
   // ☰-Menü verschwindet nach 5 s ohne Benutzung von selbst. Nie während eines Strichs oder einer Fingergeste und erst 1,5 s nach dem
   // letzten Strich – sonst würde das Papier beim Hochrutschen unter dem Stift springen.
   const navUsed = useRef(0);
@@ -984,7 +989,12 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const readJson = <T,>(key: string, ok: (v: unknown) => boolean, fallback: T): T => { try { const v: unknown = JSON.parse(localStorage.getItem(key) ?? "null"); return ok(v) ? (v as T) : fallback; } catch { return fallback; } };
   const isHexList = (n: number) => (v: unknown) => Array.isArray(v) && v.length === n && v.every((c) => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c));
   const isNum = (lo: number, hi: number) => (v: unknown) => typeof v === "number" && v >= lo && v <= hi;
-  const [ctxOpen, setCtxOpen] = useState(true); // aktives Werkzeug nochmals antippen blendet die Kontextleiste aus/ein
+  const [ctxOpen0, setCtxOpen] = useState(true); const ctxOpen = ctxOpen0 || desk;
+  const [activeCmt, setActiveCmt] = useState<string | null>(null), [cmtPanel, setCmtPanel] = useState(true), [cmtShowDone, setCmtShowDone] = useState(false);
+  const cmtFocus = useRef<string | null>(null), cmtNew = useRef<{ id: string; snap: Snap } | null>(null);
+  const [caret, setCaret] = useState<{ x: number; y: number } | null>(null); const caretRef = useRef(caret); caretRef.current = caret;
+  const mouseDownAt = useRef<{ x: number; y: number; t: number } | null>(null);
+  useEffect(() => { if (activeCmt) document.querySelector(`.xnts-cmts [data-cmt="${activeCmt}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, [activeCmt]); // aktives Werkzeug nochmals antippen blendet die Kontextleiste aus/ein
   const [colorSlots, setColorSlots] = useState<string[]>(() => readJson("xnts-color-slots", isHexList(4), ["#1f2937", "#2563eb", "#dc2626", "#16a34a"]));
   const [activeSlot, setActiveSlot] = useState(() => readJson("xnts-color-slot", isNum(0, 3), 0));
   const [focusSlots, setFocusSlots] = useState<string[]>(() => readJson("xnts-focus-color-slots", isHexList(3), ["#1f2937", "#2563eb", "#dc2626"]));
@@ -2650,6 +2660,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     }
     predicted.current = null;
     if (e.pointerType === "mouse" && e.button !== 0) return; // nur die linke Maustaste zeichnet
+    mouseDownAt.current = e.pointerType === "mouse" ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
+    if (caretRef.current) setCaret(null);
+    if (activeCmt && !(desk && cmtPanel)) openCmt(null);
     if (tool === "laser") { laserDown.current = true; laserPts.current = []; laserMove(e, true); try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* geht auch ohne */ } return; }
     if (readOnlyRef.current) { // Nur ansehen: nichts zeichnen, Ziehen verschiebt die Ansicht
       viewPan.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
@@ -2671,6 +2684,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       stickiesRef.current = [...stickiesRef.current, { id, blockId: b.id, x: clamp(d.x - 24, 4, PAGE_W - 196), y: d.y - topsRef.current[b.id] - 14, w: 190, text: "", color: stickyColor }];
       pushHist(before.current); stickyFocus.current = id; gestureOn.current = false; bump(); return;
     }
+    if (useTool === "comment") { gestureOn.current = false; addComment(d); return; }
     if (useTool === "space") { const b = blockAt(d.y); spaceDrag.current = { blockId: b.id, relY: d.y - topsRef.current[b.id], absY: d.y, y0: e.clientY, dy: 0 }; setSpacePreview({ top: d.y, h: 0 }); return; }
     if (useTool === "tape") {
       const b = blockAt(d.y);
@@ -2855,6 +2869,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const usedTool = gTool.current;
     gestureOn.current = false; eraserHover.current = false; holdAnchor.current = null; eraseLast.current = null;
     penPointer.current = null; predicted.current = null;
+    const md = mouseDownAt.current; mouseDownAt.current = null;
+    const mouseClick = desk && e.pointerType === "mouse" && !!md && performance.now() - md.t < 400 && Math.hypot(e.clientX - md.x, e.clientY - md.y) < 4;
+    if (mouseClick && cur.current && usedTool === "pen" && !cur.current.tape) { // Klicken & Tippen: kein Punkt, sondern Schreibmarke
+      const c0 = cur.current; cur.current = null; placeCaret(c0.pts[0].x, c0.pts[0].y + (topsRef.current[c0.blockId] ?? 0)); bump(); schedule(); return;
+    }
     if (cur.current) {
       let stroke = cur.current;
       const rawPts = stroke.pts, snappedRaw = snapInfo.current && !snapInfo.current.line ? rawBeforeSmartSnap.current?.pts ?? null : null;
@@ -2958,6 +2977,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       }
       lastLasso.current = null;
       pasteAt.current = hit ? null : { x: p.x, y: p.y, t: Date.now() }; // freie Stelle: „Einfügen“ setzt hier ein
+      if (!hit && mouseClick && !selImg) placeCaret(p.x, p.y);
       if (hit && lineEnds(hit)) flash("Linie ausgewählt · Endpunkt ziehen ändert den Winkel");
     } else if (lasso.current && lasso.current.length > 2) {
       const poly = lasso.current;
@@ -3756,7 +3776,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     for (const s of strokes.current) if (s.blockId === lastId) end = Math.max(end, bbox(s).y1 + 20);
     for (const t of textFields.current) if (t.blockId === lastId) end = Math.max(end, t.y + t.height + 20);
     for (const im of imagesRef.current) if (im.blockId === lastId) end = Math.max(end, im.y + im.h);
-    for (const n of stickiesRef.current) if (n.blockId === lastId) end = Math.max(end, n.y + (n.geo ? geoBounds(drawGeo(n.geo)).y1 + 20 : 140));
+    for (const n of stickiesRef.current) if (n.blockId === lastId) end = Math.max(end, n.y + (n.geo ? geoBounds(drawGeo(n.geo)).y1 + 20 : n.cmt ? 20 : 140));
     const paper = (b: Block, y0: number, len: number) => { for (let y = 0; y < len - 1; y += EXPORT_TH) out.push({ y0: y0 + y, h: EXPORT_TH, contentH: Math.min(EXPORT_TH, len - y), block: b, pdf: false }); };
     for (const b of bs) {
       const t = topsRef.current[b.id] ?? 0;
@@ -3884,7 +3904,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         ctx.restore();
       });
       for (const n of stickiesRef.current) if (n.geo) paintGeo(ctx, n.geo, n.x, (topsRef.current[n.blockId] ?? 0) + n.y);
-      for (const n of stickiesRef.current) { if (n.geo) continue; // Notizzettel: Fläche mit Rand, Text wie auf dem Zettel
+      for (const n of stickiesRef.current) { if (n.geo || n.cmt) continue; // Kommentare werden nicht mitgedruckt // Notizzettel: Fläche mit Rand, Text wie auf dem Zettel
         const t = (topsRef.current[n.blockId] ?? 0) + n.y, lines = n.folded ? [n.text.split("\n")[0] ?? ""] : n.text.split("\n"), h = 30 + (n.folded ? 0 : Math.max(60, lines.length * 26));
         if (t + h < y0 || t > y0 + TH) continue;
         ctx.fillStyle = n.color; ctx.fillRect(n.x, t, n.w, h); ctx.strokeStyle = "#191620"; ctx.lineWidth = 1.5; ctx.strokeRect(n.x, t, n.w, h);
@@ -3966,8 +3986,13 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         if (!(e.target as HTMLElement)?.closest?.("textarea, input, select")) { setFocus(false); return; }
       }
       if (selImg && (e.key === "Delete" || e.key === "Backspace") && !(e.target as HTMLElement)?.closest?.("textarea, input, select")) { e.preventDefault(); if (imagesRef.current.find((im) => im.id === selImg)?.anchor) flash("Verankert – zum Löschen erst „Anker lösen“"); else deleteImage(selImg); return; }
+      const inField = (e.target as HTMLElement)?.closest?.("textarea, input, select");
+      if (e.key === "Escape" && caretRef.current) { setCaret(null); return; }
+      if (typingInto.current && !inField && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || e.key === "Enter")) { const id = typingInto.current, ch = e.key === "Enter" ? "\n" : e.key; e.preventDefault(); textFields.current = textFields.current.map((t) => (t.id === id ? { ...t, text: t.text + ch } : t)); bump(); return; }
+      if (caretRef.current && !inField && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && !readOnlyRef.current) { e.preventDefault(); typeAtCaret(e.key); return; }
+      if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === "m" && !readOnlyRef.current) { e.preventDefault(); commentAtSelection(); return; }
       if (!(e.ctrlKey || e.metaKey)) return;
-      if ((e.target as HTMLElement)?.closest?.("textarea, input, select")) return; // in Textfeldern gilt das native Undo
+      if (inField) return; // in Textfeldern gilt das native Undo
       const key = e.key.toLowerCase();
       if (readOnlyRef.current) { if (key === "0") { e.preventDefault(); setZoom(1); } return; }
       if (key === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); }
@@ -4374,7 +4399,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   type TopTool = Tool | "lab" | "func" | "geo";
   const TOP_TOOLS: { id: TopTool; label: string }[] = [
     { id: "pen", label: "Stift" }, { id: "eraser", label: "Radierer" }, { id: "lasso", label: "Lasso" }, { id: "shape", label: "Form" },
-    { id: "line", label: "Linie/Pfeil" }, { id: "text", label: "Text" }, { id: "sticky", label: "Notizzettel" }, { id: "lab", label: "Labor" }, { id: "func", label: "Funktion f(x)" }, { id: "geo", label: "Geometrie (3D)" },
+    { id: "line", label: "Linie/Pfeil" }, { id: "text", label: "Text" }, { id: "sticky", label: "Notizzettel" }, { id: "lab", label: "Labor" }, { id: "func", label: "Funktion f(x)" }, { id: "geo", label: "Geometrie (3D)" }, { id: "comment", label: "Kommentar" },
     { id: "laser", label: "Laserpointer" }, { id: "space", label: "Mehr Platz einfügen" },
   ];
   const MAIN_TOOLS: TopTool[] = ["pen", "eraser", "lasso", "shape", "line", "text"];
@@ -4392,6 +4417,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       laser: <><circle cx="12" cy="12" r="2.5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></>,
       sticky: <><path d="M5 4h14v11l-5 5H5z"/><path d="M14 20v-5h5"/></>,
       space: <><path d="M4 12h16M12 3v6M9 6l3 3 3-3M12 21v-6M9 18l3-3 3 3"/></>,
+      comment: <><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M8.5 10.5h7M8.5 13.5h4.5"/></>,
     };
     return <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[kind]}</svg>;
   };
@@ -4695,6 +4721,93 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const focusIcon = <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>;
   const penHint = smartShapesEnabled ? "Lange gerade Linien werden beim Absetzen begradigt (Buchstaben wie l, t bleiben) · Strich-Ende 0,5 s halten = Form, √ oder Σ glätten" : "Automatisches Glätten und Verbinden deaktiviert";
   const lassoHint = "Linie antippen · Endpunkt ziehen = Winkel ändern · ↻ dreht die Auswahl · Bild antippen oder umfahren → an den Ecken größer/kleiner ziehen";
+  /* ───── Kommentare (1.0.37): Desktop am Rand mit Antworten und „Erledigt“, auf dem iPad als kleine Markierung ───── */
+  const addComment = (at: { x: number; y: number }) => {
+    if (readOnlyRef.current) return;
+    const b = blockAt(at.y), id = uid(), s0 = snap();
+    stickiesRef.current = [...stickiesRef.current, { id, blockId: b.id, x: clamp(at.x, 8, PAGE_W - 8), y: at.y - (topsRef.current[b.id] ?? 0), w: 0, text: "", color: "", cmt: { at: Date.now() } }];
+    pushHist(s0); cmtNew.current = { id, snap: s0 }; cmtFocus.current = id; openCmt(id); setCmtPanel(true); bump();
+    // erst nach dem Zeiger-Ereignis fokussieren – sonst nimmt das mousedown des Browsers den Fokus gleich wieder weg
+    window.setTimeout(() => { (document.querySelector(`[data-cmt="${id}"] textarea`) as HTMLTextAreaElement | null)?.focus(); }, 30);
+  };
+  /** Kommentar öffnen bzw. schließen; ein leer gebliebener neuer Kommentar verschwindet wieder (ohne eigenen Rückgängig-Schritt). */
+  const openCmt = (id: string | null) => {
+    setActiveCmt((prev) => {
+      if (prev && prev !== id) {
+        const n = stickiesRef.current.find((x) => x.id === prev);
+        if (n?.cmt && !n.text.trim() && !n.cmt.replies?.length) {
+          stickiesRef.current = stickiesRef.current.filter((x) => x.id !== prev);
+          if (cmtNew.current?.id === prev && past.current[past.current.length - 1] === cmtNew.current.snap) past.current.pop();
+          markDirty(); bump();
+        }
+        if (cmtNew.current?.id === prev) cmtNew.current = null;
+      }
+      return id;
+    });
+  };
+  const commentAtSelection = () => {
+    const bb = selBox(), sc = scRef.current;
+    if (bb) { addComment({ x: Math.min(PAGE_W - 8, bb.x1 + 6), y: bb.y0 }); return; }
+    if (selImg) { const im = imagesRef.current.find((x) => x.id === selImg); if (im) { addComment({ x: Math.min(PAGE_W - 8, im.x + im.w + 6), y: (topsRef.current[im.blockId] ?? 0) + im.y }); return; } }
+    const z = zoomRef.current; addComment(sc ? { x: PAGE_W - 40, y: (sc.scrollTop + sc.clientHeight / 3) / z } : { x: PAGE_W - 40, y: 40 });
+  };
+  const goToCmt = (n: Sticky) => {
+    const sc = scRef.current; if (!sc) return;
+    const y = ((topsRef.current[n.blockId] ?? 0) + n.y) * zoomRef.current;
+    if (y < sc.scrollTop + 40 || y > sc.scrollTop + sc.clientHeight - 80) sc.scrollTo({ top: Math.max(0, y - sc.clientHeight / 3), behavior: "smooth" });
+    openCmt(n.id);
+  };
+  const fmtWhen = (t: number) => new Date(t).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const cmtCard = (n: Sticky, where: "pop" | "side") => { const c = n.cmt!; return (
+    <div key={n.id} className={"xnts-cmt-card" + (c.done ? " is-done" : "") + (activeCmt === n.id ? " is-active" : "")} data-cmt={n.id}
+      onPointerDown={(e) => e.stopPropagation()} onClick={where === "side" && activeCmt !== n.id ? () => goToCmt(n) : undefined}>
+      <div className="xnts-cmt-card__head">
+        <b>{c.done ? "✓ Erledigt" : "Kommentar"}</b><small>{fmtWhen(c.at)}</small>
+        {!readOnly && <button type="button" onClick={(e) => { e.stopPropagation(); editSticky(n.id, { cmt: c.done ? { ...c, done: undefined } : { ...c, done: true } }, true); }} title={c.done ? "Wieder öffnen" : "Als erledigt markieren"} aria-label={c.done ? "Kommentar wieder öffnen" : "Kommentar als erledigt markieren"}>{c.done ? "↺" : "✓"}</button>}
+        {!readOnly && <button type="button" className="is-danger" onClick={(e) => { e.stopPropagation(); if (cmtNew.current?.id === n.id) cmtNew.current = null; deleteSticky(n.id); setActiveCmt(null); flash("Kommentar gelöscht · Rückgängig mit Strg+Z"); }} title="Kommentar löschen" aria-label="Kommentar löschen">🗑</button>}
+        {where === "pop" && <button type="button" onClick={(e) => { e.stopPropagation(); openCmt(null); }} title="Schließen" aria-label="Kommentar schließen">✕</button>}
+      </div>
+      <textarea value={n.text} rows={2} placeholder="Kommentar schreiben …" readOnly={readOnly} autoFocus={cmtFocus.current === n.id} aria-label="Kommentartext"
+        onFocus={() => { cmtFocus.current = null; stickyBefore.current = snap(); openCmt(n.id); }} onChange={(e) => editSticky(n.id, { text: e.target.value })}
+        onBlur={() => { const b0 = stickyBefore.current; stickyBefore.current = null; if (b0 && b0.stickies !== stickiesRef.current && n.text.trim()) pushHist(b0); }}
+        onKeyDown={(e) => { if (e.key === "Escape") { e.currentTarget.blur(); openCmt(null); } }} />
+      {(c.replies ?? []).map((rp) => <div key={rp.id} className="xnts-cmt-card__reply"><small>Antwort · {fmtWhen(rp.at)}</small><p>{rp.text}</p></div>)}
+      {!readOnly && (n.text.trim() || c.replies?.length) ? <form className="xnts-cmt-card__answer" onSubmit={(e) => {
+        e.preventDefault(); const inp = e.currentTarget.elements.namedItem("antwort") as HTMLInputElement, t = inp.value.trim(); if (!t) return;
+        editSticky(n.id, { cmt: { ...c, replies: [...(c.replies ?? []), { id: uid(), text: t, at: Date.now() }] } }, true); inp.value = "";
+      }}><input name="antwort" placeholder="Antworten …" aria-label="Antwort schreiben" autoComplete="off" /><button type="submit" aria-label="Antwort hinzufügen">↵</button></form> : null}
+    </div>); };
+
+  /* ───── Klicken & Tippen (Desktop-Modus, Maus): irgendwo aufs Papier klicken, Schreibmarke erscheint, einfach lostippen ───── */
+  const placeCaret = (x: number, y: number) => { setCaret({ x, y }); };
+  const typeAtCaret = (ch: string) => {
+    const c = caretRef.current; if (!c) return;
+    const b = blockAt(c.y), id = uid();
+    textBefore.current = snap(); creating.current = true; focusId.current = id;
+    textFields.current = [...textFields.current, { id, blockId: b.id, text: ch, x: c.x, y: c.y - (topsRef.current[b.id] ?? 0) - textSize * 0.7, width: Math.max(120, Math.min(420, PAGE_W - c.x - 8)), height: 28, fontSize: textSize, color, ...artFlag }];
+    setCaret(null); typingInto.current = id; bump();
+    window.setTimeout(() => { const el = document.getElementById("tf-" + id) as HTMLTextAreaElement | null; typingInto.current = null; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 0);
+  };
+  /** Tasten, die kommen, bevor das neue Textfeld den Fokus hat (schnelles Tippen), werden angehängt statt verloren zu gehen. */
+  const typingInto = useRef<string | null>(null);
+
+  /* ───── Desktop-Modus: Importieren, Scannen, Exportieren, Drucken und Kommentare direkt in der Leiste ───── */
+  const dIcon = (d: React.ReactNode) => <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">{d}</svg>;
+  const cmtCount = stickiesRef.current.filter((n) => n.cmt && !n.cmt.done).length;
+  const deskButtons = <>
+    <span className="xnts-bar__sep" aria-hidden="true" />
+    {canEdit && <label className="xnts-tools__btn xnts-bar__labeled" title="PDF, Word, PowerPoint, Text importieren">{dIcon(<><path d="M12 3v12M7 10l5 5 5-5" /><path d="M5 21h14" /></>)}<span>Importieren</span>
+      <input type="file" accept={IMPORT_ACCEPT} hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void importDocument(f); e.target.value = ""; }} /></label>}
+    {canEdit && <label className="xnts-tools__btn xnts-bar__labeled" title="Bilder einfügen (JPG, PNG, WebP, HEIC)">{dIcon(<><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="m21 16-5-5-8 8" /></>)}<span>Bild</span>
+      <input type="file" accept={IMAGE_ACCEPT} multiple hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; if (f.length) setPendingImages(f); e.target.value = ""; }} /></label>}
+    {canEdit && <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => setScanOpen(true)} title="Dokument scannen: Ausweis, Beleg, Blatt">{dIcon(<><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16" /></>)}<span>Scannen</span></button>}
+    <span className="xnts-bar__sep" aria-hidden="true" />
+    <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => exportPdf()} title="Als PDF exportieren">{dIcon(<><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M12 18v-6M9 15l3 3 3-3" /></>)}<span>PDF</span></button>
+    <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={() => printNote()} title="Drucken in Originalgröße (100 %)">{dIcon(<><path d="M7 9V3h10v6M7 17H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2" /><rect x="7" y="14" width="10" height="7" /></>)}<span>Drucken</span></button>
+    <span className="xnts-bar__sep" aria-hidden="true" />
+    {canEdit && <button type="button" className="xnts-tools__btn xnts-bar__labeled" onClick={commentAtSelection} title="Neuer Kommentar (Strg+Alt+M) – an der Auswahl oder in der Bildmitte">{dIcon(<><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" /><path d="M12 9v6M9 12h6" /></>)}<span>Kommentar</span></button>}
+    <button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-pressed={cmtPanel} onClick={() => setCmtPanel((v) => !v)} title={cmtPanel ? "Kommentarleiste ausblenden" : "Kommentarleiste anzeigen"}>{dIcon(<><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" /></>)}<span>Kommentare{cmtCount ? ` ${cmtCount}` : ""}</span></button>
+  </>;
   const inlineCtx = barLayout === "kompakt" && wideBar && canEdit && !focus && ctxOpen && !viewMenuOpen && !functionMenuOpen && !!ctxContent();
 
   return (
@@ -4704,11 +4817,11 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       {!compact && <div className="xnts-art-banner__lockup xnts-topbar__lockup" aria-hidden="true"><strong>XNTS</strong><span>NOTES · STUDY · ART</span></div>}
       {/* Glas-Leiste (freigegebene Vorlage Dez. 2026): EINE feste Zeile – ☰ · Werkzeuge · ⋯ · (Kompakt: Optionen) · Rückgängig/Wiederholen · Zoom · Titel · Mikro.
           Feste Höhe ohne Umbruch: Werkzeugwechsel usw. ändern nur die Breite, nie die Höhe → das Papier springt beim Schreiben nicht. */}
-      <header className="notiz-toolbar xnts-bar" data-layout={barLayout} data-nav={navOpen || undefined} data-tight={barW < 1280 || undefined}>
+      <header className="notiz-toolbar xnts-bar" data-layout={barLayout} data-desk={desk || undefined} data-nav={navOpen || undefined} data-tight={barW < 1280 || undefined}>
         <div className="xnts-bar__group xnts-bar__nav">
-          <button type="button" className="xnts-tools__btn xnts-bar__menu" aria-expanded={navOpen} aria-label="Menü: Start, Seitenansicht, Fokus, Einstellungen" title="Menü" onClick={() => { setNavOpen((v) => !v); setMoreOpen(false); setViewMenuOpen(false); setFunctionMenuOpen(false); }}>
+          {!desk && <button type="button" className="xnts-tools__btn xnts-bar__menu" aria-expanded={navOpen} aria-label="Menü: Start, Seitenansicht, Fokus, Einstellungen" title="Menü" onClick={() => { setNavOpen((v) => !v); setMoreOpen(false); setViewMenuOpen(false); setFunctionMenuOpen(false); }}>
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
-          </button>
+          </button>}
           {readOnly && <span className="xnts-chip" title="Du kannst diese Notiz ansehen, scrollen und zoomen. Zum Mitschreiben „Meine privat“ wählen oder einen Admin um das Schreibrecht bitten.">👁 Nur ansehen</span>}
         </div>
         {/* ☰ offen: Das Menü steht oben neben ☰, Werkzeuge und Stiftzeile rutschen darunter (Wunsch 17.12.) – siehe data-nav in style.css */}
@@ -4722,6 +4835,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             <span ref={viewMenuTriggerRef} className="notiz-toolbar__menu-trigger"><button type="button" className="xnts-tools__btn xnts-bar__labeled" aria-expanded={viewMenuOpen} aria-controls={`${toolbarId}-view`} onClick={() => { setNavOpen(false); setViewMenuOpen((v) => !v); setFunctionMenuOpen(false); }} title="Ansicht: Zoomstufen und Bereiche">
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="6" /><path d="m20 20-4.2-4.2" /></svg><span>Ansicht</span></button></span>
             <button type="button" className="xnts-tools__btn xnts-bar__labeled notiz-toolbar__settings" aria-pressed={settingsOpen} onClick={() => { setNavOpen(false); setSettingsOpen(!settingsOpen); }} aria-expanded={settingsOpen} aria-controls="notizraum-settings" title="Einstellungen" aria-label="Einstellungen"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg><span>Einstellungen</span></button>
+            {desk && deskButtons}
           </div>}
         {/* Mitte: Werkzeuggruppe sitzt in der Bildschirmmitte (Raster 1fr auto 1fr), wächst beim Ausklappen nach beiden Seiten */}
         <div className="xnts-bar__center">
@@ -5061,7 +5175,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                     {im.free && ([4, 5, 6, 7] as const).map((k) => <span key={k} className={"xnts-img__edge xnts-img__edge--" + ["n", "e", "s", "w"][k - 4]} style={{ transform: `scale(${1 / zoom})` }} title="Ziehen: nur in diese Richtung" onPointerDown={(e) => startImageDrag(e, im, "resize", k)} />)}
                   </>}
                 </div>; })}
-              {stickiesRef.current.filter((n) => !n.geo && tops[n.blockId] !== undefined).map((n) => (
+              {stickiesRef.current.filter((n) => !n.geo && !n.cmt && tops[n.blockId] !== undefined).map((n) => (
                 <div key={n.id} className={"xnts-sticky" + (n.folded ? " is-folded" : "")} style={{ left: n.x, top: tops[n.blockId] + n.y, width: n.w, background: n.color }} onPointerDown={(e) => e.stopPropagation()}>
                   <div className="xnts-sticky__bar" onPointerDown={(e) => { if (!readOnly) startStickyDrag(e, n); }} title={readOnly ? undefined : "Ziehen: Zettel verschieben"}>
                     <span aria-hidden="true">⋮⋮</span>
@@ -5097,9 +5211,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                   onDelete={() => { deleteSticky(n.id); setActiveGeo(null); flash("Geometrie gelöscht · Rückgängig mit Strg+Z"); }} onCopy={() => addGeo(n.geo!, { x: clamp(n.x + 60, 0, PAGE_W), y: tops[n.blockId] + n.y + 60 })} />
               </div>))}
             {textFields.current.map((tf0) => { const tf = liveText(tf0), expression = functionExpressionFromText(tf.text); return (
-              <div key={tf.id} className="absolute" style={{ left: tf.x * zoom, top: ((topsRef.current[tf.blockId] ?? 0) + tf.y) * zoom, width: tf.width * zoom, pointerEvents: tool === "text" && !readOnly ? "auto" : "none" }}>
+              <div key={tf.id} className="absolute" style={{ left: tf.x * zoom, top: ((topsRef.current[tf.blockId] ?? 0) + tf.y) * zoom, width: tf.width * zoom, pointerEvents: (tool === "text" || (desk && tool !== "eraser" && tool !== "laser")) && !readOnly ? "auto" : "none" }}>
                 {tool === "text" && <div title="Verschieben" onPointerDown={(e) => startTextDrag(e, tf)} className="absolute -top-4 -left-1 w-6 h-4 rounded-t bg-blue-500/80 cursor-move" />}
-                <textarea id={"tf-" + tf.id} value={tf.text} rows={1} spellCheck={false} readOnly={readOnly || tool !== "text" || sel.current.has(tf.id)} tabIndex={tool === "text" ? 0 : -1} onPointerDown={(e) => e.stopPropagation()}
+                <textarea id={"tf-" + tf.id} value={tf.text} rows={1} spellCheck={false} readOnly={readOnly || (tool !== "text" && !desk) || sel.current.has(tf.id)} tabIndex={tool === "text" || desk ? 0 : -1} onPointerDown={(e) => { if (desk && tool !== "text" && e.pointerType !== "mouse") { e.preventDefault(); return; } e.stopPropagation(); }}
                   onFocus={(e) => { if (sel.current.has(tf.id)) { e.currentTarget.blur(); return; } if (!creating.current) textBefore.current = snap(); creating.current = false; }}
                   onChange={(e) => { const el = e.target; el.style.height = "auto"; editText(tf.id, { text: el.value, height: el.scrollHeight / zoom }); }}
                   onBlur={finishText}
@@ -5122,6 +5236,15 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                   </div>; })()}
               </div>
             ); })}
+            {caret && <span className="xnts-caret" aria-hidden="true" style={{ left: caret.x * zoom, top: (caret.y - textSize * 0.7) * zoom, height: textSize * 1.3 * zoom }} />}
+            {stickiesRef.current.filter((n) => n.cmt && tops[n.blockId] !== undefined && (!n.cmt.done || cmtShowDone || activeCmt === n.id || !(desk && cmtPanel))).map((n) => (
+              <div key={n.id} className={"xnts-cmt" + (n.cmt!.done ? " is-done" : "") + (activeCmt === n.id ? " is-active" : "")} style={{ left: n.x * zoom, top: (tops[n.blockId] + n.y) * zoom }}>
+                <button type="button" className="xnts-cmt__pin" onPointerDown={(e) => e.stopPropagation()} onClick={() => openCmt(activeCmt === n.id ? null : n.id)}
+                  aria-label={(n.cmt!.done ? "Erledigter Kommentar: " : "Kommentar: ") + (n.text || "leer")} title={n.text || "Kommentar"}>
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" /></svg>{n.cmt!.replies?.length ? <i>{n.cmt!.replies.length + 1}</i> : null}
+                </button>
+                {activeCmt === n.id && !(desk && cmtPanel) && <div className={"xnts-cmt__pop" + (n.x * zoom > (PAGE_W * zoom) / 2 ? " is-left" : "")}>{cmtCard(n, "pop")}</div>}
+              </div>))}
             {canEdit && !pdfDeleteMode && blocks.map((b, i) => { if (b.kind !== "pdf") return null;
               const between = blocks[i + 1]?.kind === "pdf"; // zwischen zwei PDF-Seiten: nur ziehen; sonst zusätzlich ＋ antippen
               return <button key={"gap-" + b.id} type="button" className={"xnts-gap-grip" + (b.gap > MIN_GAP ? " has-space" : "") + (between ? "" : " is-plus")}
@@ -5146,6 +5269,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </div>
         <MouseScrollbar getEl={getScroller} contentKey={`${zoom}:${total}`} />
         </div>
+        {desk && cmtPanel && !focus && (() => { const list = stickiesRef.current.filter((n) => n.cmt && tops[n.blockId] !== undefined).sort((a, b) => tops[a.blockId] + a.y - (tops[b.blockId] + b.y)), done = list.filter((n) => n.cmt!.done).length;
+          if (!list.length) return null;
+          return <aside className="xnts-cmts" aria-label="Kommentare">
+            <div className="xnts-cmts__head"><strong>Kommentare</strong><small>lokal gespeichert</small>
+              <button type="button" onClick={() => setCmtPanel(false)} aria-label="Kommentarleiste ausblenden" title="Ausblenden">✕</button></div>
+            {done > 0 && <label className="xnts-cmts__done"><input type="checkbox" checked={cmtShowDone} onChange={(e) => setCmtShowDone(e.target.checked)} /> Erledigte zeigen ({done})</label>}
+            {list.filter((n) => !n.cmt!.done || cmtShowDone || activeCmt === n.id).map((n) => cmtCard(n, "side"))}
+          </aside>; })()}
       </div>
       {pageDlg && (() => { const i = blocks.findIndex((x) => x.id === pageDlg.id), b = blocks[i]; if (!b) return null;
         const name = b.kind === "pdf" ? `PDF-Seite ${pdfPageLabel(b)}` : "Notizblatt", lastMovable = blocks.length - 2;
@@ -5296,6 +5427,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           {tool === "lasso" && sel.current.size > 0 && abtn("▭ In Rechteck", lassoToRect, false)}
           {inkSelected && abtn("📈 Als Graph", openFunctionForSelection, false)}
           {inkSelected && abtn("◬ Als Geometrie", geoFromSelection, false)}
+          {(sel.current.size > 0 || !!selImg) && abtn("💬 Kommentar", commentAtSelection, false)}
           {(sel.current.size > 0 || !!selImg || !parts.length) && abtn("Kopieren", copySel, sel.current.size === 0 && !selImg)}
           {abtn("Einfügen", pasteClip, !clipFilled)}
           {(sel.current.size > 0 || !!selImg || !parts.length) && abtn("Löschen", deleteSel, sel.current.size === 0 && !selImg)}
