@@ -3779,6 +3779,52 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     } catch { setSaved("Bild konnte nicht erstellt werden"); }
     finally { cv.width = cv.height = 0; }
   };
+  /* ───── PDF/A-2b (Archiv, 1.0.40): gleiche Seiten wie „Als PDF“, plus sRGB-Profil, XMP, Dokument-ID und durchsuchbarer Text (Noto Sans eingebettet) ───── */
+  const exportPdfA = () => {
+    const pages = exportPageCount(), renderer = makeExportRenderer();
+    const close = () => { setPageDialog(null); renderer.dispose(); };
+    setPageDialog({
+      mode: "export", title: "Als PDF/A exportieren (Archiv)", subtitle: `${pages} ${pages === 1 ? "Seite" : "Seiten"} · PDF/A-2b für die Langzeit-Archivierung · Text durchsuchbar`, pageCount: pages,
+      renderThumb: async (i, cv, width) => { const S = width / PAGE_W; cv.width = Math.round(PAGE_W * S); cv.height = Math.round((renderer.pages[i]?.h ?? EXPORT_TH) * S); await renderer.tile(cv, i, S, true); },
+      confirmLabel: (n) => `${n} ${n === 1 ? "Seite" : "Seiten"} als PDF/A exportieren`,
+      onCancel: close,
+      onConfirm: (r) => { close(); void runExportA(r.pages, pages); },
+    });
+  };
+  const runExportA = async (sel: number[], total: number) => {
+    setSaved("Exportiere PDF/A …");
+    const renderer = makeExportRenderer();
+    try {
+      const [{ buildPdfA }, fk, icc, font] = await Promise.all([
+        import("./pdfa"), import("@pdf-lib/fontkit"),
+        fetch(import.meta.env.BASE_URL + "pdfa/sRGB.icc").then((x) => x.arrayBuffer()),
+        fetch(import.meta.env.BASE_URL + "pdfa/NotoSans-Regular.ttf").then((x) => x.arrayBuffer()),
+      ]);
+      const S = 2, out: import("./pdfa").PdfAPage[] = [];
+      for (let k = 0; k < sel.length; k++) {
+        const pg = renderer.pages[sel[k]];
+        if (!pg) continue;
+        const k0 = exportScale(endless ? undefined : fmtRef.current);
+        let outW = PAGE_W * k0, outH = pg.h * k0;
+        const pd = pg.pdf && pg.block.docId ? docs.current.get(pg.block.docId) : undefined;
+        if (pd) { try { const v = (await pd.getPage(pg.block.pageNum!)).getViewport({ scale: 1 }); outW = v.width / 0.75; outH = (v.height / 0.75) * (pg.block.height / cropOf(pg.block).full); } catch { /* Seitenbreite */ } }
+        const cv = document.createElement("canvas"); cv.width = PAGE_W * S; cv.height = Math.round(pg.h * S);
+        await renderer.tile(cv, sel[k], S);
+        const jpeg = new Uint8Array(await (await new Promise<Blob>((res, rej) => cv.toBlob((b) => (b ? res(b) : rej(new Error("Bild"))), "image/jpeg", 0.92))).arrayBuffer());
+        cv.width = 0; cv.height = 0;
+        const u = (outW / PAGE_W) * 0.75; // Notiz-Einheit → Punkt
+        const texts = textFields.current.filter((tf) => tf.text.trim()).map((tf) => ({ tf, y: (topsRef.current[tf.blockId] ?? 0) + tf.y }))
+          .filter(({ y }) => y >= pg.y0 && y < pg.y0 + pg.h).map(({ tf, y }) => ({ x: tf.x * u, y: (y - pg.y0) * u, size: tf.fontSize * u, text: tf.text, invisible: true }));
+        out.push({ wPt: outW * 0.75, hPt: outH * 0.75, jpeg, texts });
+        if (sel.length > 3) setSaved(`Erzeuge PDF/A … ${k + 1}/${sel.length}`);
+      }
+      const base = title?.split(" › ").pop() || "Notiz";
+      const bytes = await buildPdfA({ title: base, pages: out, icc: new Uint8Array(icc), font: new Uint8Array(font), fontkit: fk.default ?? fk });
+      await saveFile(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "application/pdf" }), (sel.length < total ? `${base} (Seiten ${formatPageRange(sel).replace(/–/g, "-")})` : base) + " (PDF-A).pdf");
+      setSaved("Exportiert (PDF/A)");
+    } catch (err) { setSaved(isQuotaError(err) ? "Export fehlgeschlagen: Speicher voll" : "PDF/A-Export fehlgeschlagen – bitte erneut versuchen"); }
+    finally { renderer.dispose(); }
+  };
   const runExport = async (sel: number[], total: number) => {
     setSaved("Exportiere …");
     try { await exportPdfInner(sel, total); }
@@ -4973,6 +5019,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               </span>}
               <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); printNote(); }} title="Drucken in Originalgröße (100 %)">Drucken</button>
               <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); exportPdf(); }}>Als PDF exportieren</button>
+              <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); exportPdfA(); }} title="PDF/A-2b: Archivformat mit eingebetteter Schrift, durchsuchbar">Als PDF/A (Archiv)</button>
               <button type="button" className="xnts-ctx__btn" onClick={() => { setFunctionMenuOpen(false); exportImages(); }}>Als Bild exportieren</button>
             </div>
             {canEdit && hasPdf && <><CtxSep />

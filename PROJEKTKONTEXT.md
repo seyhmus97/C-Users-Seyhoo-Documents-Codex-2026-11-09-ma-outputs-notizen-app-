@@ -59,6 +59,18 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.40 (18.12.2026, PDF/A-Export) – vom Projektinhaber direkt beauftragt
+
+- **„Als PDF/A (Archiv)“** im Menü „Mehr“ neben „Als PDF exportieren“. Seitenauswahl wie beim normalen PDF.
+- **Was drin ist (PDF/A-2b):**
+  - sRGB-Ausgabeprofil (`public/pdfa/sRGB.icc`, aus pdfkit).
+  - XMP-Metadaten mit `pdfaid:part 2` und `conformance B`, die zum Info-Wörterbuch passen.
+  - Dokument-ID, keine Verschlüsselung, keine Skripte.
+  - Seiten wie beim normalen PDF als Bild in echter Größe.
+  - Alle Textfelder zusätzlich als unsichtbarer, **durchsuchbarer Text**. Die Schrift Noto Sans ist eingebettet (Teilmenge, SIL-OFL-Lizenz in `public/pdfa/NotoSans-OFL.txt`).
+- **Neue Pakete:** `pdf-lib` 1.17.1 und `@pdf-lib/fontkit` 1.1.1 (pnpm-lock.yaml ist jetzt mit in der Hochlade-Liste). Neue Dateien `src/pdfa.ts` und `tests/pdfa.test.ts`.
+- **Noch nicht so wie im Auftrag:** Die Handschrift steckt noch als Bild in der Seite, nicht als Vektor. `pdfa.ts` kann Vektorpfade schon (`paths`), aber die Umrisse der Striche sind noch nicht angeschlossen. Außerdem ist noch nicht mit veraPDF geprüft, weil es hier keinen Zugriff darauf gibt.
+
 ### Version 1.0.39 (18.12.2026, Unendliche Fläche) – vom Projektinhaber direkt beauftragt
 
 - **Neue Notizart „Unendliche Fläche“:** Sie wird unter „Neue Notiz“ → Format gewählt und gilt **nur für neue Notizen**. Bestehende Notizen und alle anderen Formate bleiben exakt 794 breit.

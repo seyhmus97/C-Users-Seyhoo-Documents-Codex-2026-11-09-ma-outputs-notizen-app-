@@ -2,7 +2,7 @@
 rem XNTS 1.0.21 Solo veroeffentlichen: pruefen, bauen, nur die geaenderten Dateien hochladen.
 rem Kein --force, keine Gruppenchat-Edition; Update-Ordner und MINT-Test-App bleiben lokal.
 cd /d "%~dp0"
-set DATEIEN=src/NoteCanvas.tsx src/tableInk.ts src/TableObject.tsx tests/tableInk.test.ts src/docScan.ts src/ScanDialog.tsx tests/docScan.test.ts src/GeoObject.tsx src/geometry.ts src/imageEdit.ts src/mathInk.ts src/curvePoints.ts src/MultiFunctionPlot.tsx src/mathExpression.ts src/shapeRecognition.ts tests/geometry.test.ts tests/imageEdit.test.ts tests/mathInk.test.ts tests/mathExpression.test.ts tests/shapeRecognition.test.ts src/App.tsx src/inkEngine.ts src/PenExtras.tsx src/scribble.ts tests/scribble.test.ts src/look.ts src/LookPicker.tsx src/PenGlyph.tsx tests/look.test.ts src/Layer.tsx src/NewNoteDialog.tsx src/pageFormat.ts tests/pageFormat.test.ts src/style.css tests/inkEngine.test.ts src/pdfRaster.worker.ts src/PageSelectDialog.tsx src/officeConvert.ts src/zipReader.ts src/pageRange.ts src/imageImport.ts tests/importFormats.test.ts tests/fixtures/beispiel.docx PROJEKTKONTEXT.md package.json src-tauri/Cargo.toml src-tauri/tauri.conf.json android/app/build.gradle .github/workflows/native-builds.yml XNTS-veroeffentlichen.bat XNTS-testen.bat
+set DATEIEN=src/NoteCanvas.tsx src/pdfa.ts tests/pdfa.test.ts public/pdfa/sRGB.icc public/pdfa/NotoSans-Regular.ttf public/pdfa/NotoSans-OFL.txt pnpm-lock.yaml src/tableInk.ts src/TableObject.tsx tests/tableInk.test.ts src/docScan.ts src/ScanDialog.tsx tests/docScan.test.ts src/GeoObject.tsx src/geometry.ts src/imageEdit.ts src/mathInk.ts src/curvePoints.ts src/MultiFunctionPlot.tsx src/mathExpression.ts src/shapeRecognition.ts tests/geometry.test.ts tests/imageEdit.test.ts tests/mathInk.test.ts tests/mathExpression.test.ts tests/shapeRecognition.test.ts src/App.tsx src/inkEngine.ts src/PenExtras.tsx src/scribble.ts tests/scribble.test.ts src/look.ts src/LookPicker.tsx src/PenGlyph.tsx tests/look.test.ts src/Layer.tsx src/NewNoteDialog.tsx src/pageFormat.ts tests/pageFormat.test.ts src/style.css tests/inkEngine.test.ts src/pdfRaster.worker.ts src/PageSelectDialog.tsx src/officeConvert.ts src/zipReader.ts src/pageRange.ts src/imageImport.ts tests/importFormats.test.ts tests/fixtures/beispiel.docx PROJEKTKONTEXT.md package.json src-tauri/Cargo.toml src-tauri/tauri.conf.json android/app/build.gradle .github/workflows/native-builds.yml XNTS-veroeffentlichen.bat XNTS-testen.bat
 echo ===== XNTS 1.0.21 Solo veroeffentlichen =====
 echo.
 where git >nul 2>nul || (echo Git fehlt - bitte von https://git-scm.com/download/win installieren. & start https://git-scm.com/download/win & goto fehler)
@@ -24,7 +24,7 @@ git pull --ff-only origin main || goto fehler
 set "WEG="
 if exist .github\native-builds.yml (git rm -q .github/native-builds.yml && set "WEG=.github/native-builds.yml")
 git add -- %DATEIEN% || goto fehler
-git commit -m "Release XNTS 1.0.39: Unendliche Flaeche als neue Notizart" -- %DATEIEN% %WEG% || goto fehler
+git commit -m "Release XNTS 1.0.40: PDF/A-Export (Archiv)" -- %DATEIEN% %WEG% || goto fehler
 echo [6/6] Hochladen (evtl. GitHub-Anmeldung) ...
 git push origin main || goto fehler
 echo.

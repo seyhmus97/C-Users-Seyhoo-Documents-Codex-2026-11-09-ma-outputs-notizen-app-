@@ -1,7 +1,7 @@
 {
   "name": "notizen-app",
   "private": true,
-  "version": "1.0.39",
+  "version": "1.0.40",
   "type": "module",
   "scripts": {
     "test": "node --experimental-strip-types --test tests/*.test.ts",
@@ -42,7 +42,9 @@
     "@capacitor/filesystem": "^8.1.5",
     "@capacitor/ios": "8.6.0",
     "@capacitor/share": "^8.0.3",
+    "@pdf-lib/fontkit": "1.1.1",
     "jspdf": "^4.2.1",
+    "pdf-lib": "1.17.1",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
