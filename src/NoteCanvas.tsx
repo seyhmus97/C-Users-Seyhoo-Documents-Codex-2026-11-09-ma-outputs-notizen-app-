@@ -28,6 +28,8 @@ import { formulaPts, looksLikeLetter, recognizeFormula, recognizeRoot, recognize
 import { canMerge, cropOf, mergeBlocks, MIN_PART, partOf, splitBlocks, suggestSplit, type Crop } from "./pageSplit";
 import { haloShadow, inkHalo, type InkMode } from "./inkContrast";
 import GeoObject from "./GeoObject";
+import TableObject, { paintTable } from "./TableObject";
+import { guessTable, type TableData } from "./tableInk";
 import ScanDialog, { ScanIcon, type ScanResult } from "./ScanDialog";
 import { drawGeo, geoBounds, guessGeo, newSolid, type GeoData, type Sketch } from "./geometry";
 import { pickPart, polyTouchesRect } from "./imageEdit";
@@ -75,7 +77,7 @@ type ImageItem = { id: string; blockId: string; assetId: string; x: number; y: n
 /** Zuschnitt eines Bildes als Anteil des Originals (0–1) – zerstörungsfrei, „Zurücksetzen“ holt das ganze Bild zurück */
 type ImgCrop = { x: number; y: number; w: number; h: number }; // tint: Bild einfärben (z. B. kopierter PDF-Ausschnitt)
 /** Notizzettel: verschiebbar, einklappbar, eigene Farbe; x/y relativ zum Block wie Striche */
-type Sticky = { id: string; blockId: string; x: number; y: number; w: number; text: string; color: string; folded?: boolean; geo?: GeoData; cmt?: CommentData };
+type Sticky = { id: string; blockId: string; x: number; y: number; w: number; text: string; color: string; folded?: boolean; geo?: GeoData; cmt?: CommentData; tbl?: TableData }; // tbl: Tabelle (1.0.38), x/y = linke obere Ecke
 /** Kommentar (1.0.37): als Zettel mit Feld „cmt“ gespeichert → wandert mit Seiten, Platz-Einfügen, Rückgängig und Speichern mit. x/y = Markierung. Nur lokal, ohne Konto (keine Namen). */
 type CommentData = { at: number; done?: true; replies?: { id: string; text: string; at: number }[] }; // geo: Geometrie-Objekt (Körper/Figur), x/y = Mittelpunkt
 /** Audioaufnahme zur Notiz; die Tondaten liegen in IndexedDB („audio:“+id) */
@@ -896,6 +898,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   const textFields = useRef<TextField[]>([]);
   const imagesRef = useRef<ImageItem[]>([]);
   const stickiesRef = useRef<Sticky[]>([]);
+  const [activeTbl, setActiveTbl] = useState<string | null>(null); const tblBefore = useRef<Snap | null>(null);
   const [activeGeo, setActiveGeo] = useState<string | null>(null); // Geometrie-Objekt, das gerade bearbeitet wird
   const [audioClips, setAudioClips] = useState<AudioClip[]>([]);
   const audioRef = useRef<AudioClip[]>([]); audioRef.current = audioClips;
@@ -2517,6 +2520,22 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const el = (e.currentTarget as Element).closest<HTMLElement>(".xnts-geo"); if (!el) return;
     dragElement(e, el, (dx, dy) => { const s0 = snap(), abs = (topsRef.current[n.blockId] ?? 0) + n.y + dy, b = blockAt(abs); flushSync(() => editSticky(n.id, { x: clamp(n.x + dx, 0, PAGE_W), y: abs - (topsRef.current[b.id] ?? 0), blockId: b.id })); pushHist(s0); });
   };
+  /** Lasso-Gitter → Tabelle (1.0.38). Gitterlinien werden zur Tabelle, Schrift in den Zellen bleibt als Handschrift stehen. */
+  const tableFromSelection = () => {
+    const chosen = strokes.current.filter((q) => sel.current.has(q.id) && q.tool === "pen" && !q.tape && !q.anchor && q.pts.length > 1);
+    const g = guessTable(chosen.map((q) => ({ id: q.id, pts: absPts(q) })));
+    if (!g) { flash("Keine Tabelle erkannt · mindestens zwei waagerechte und eine senkrechte Linie (oder umgekehrt) umfahren"); return; }
+    const s0 = snap(), b = blockAt(g.y), id = uid(), drop = new Set(g.used);
+    strokes.current = strokes.current.filter((q) => !drop.has(q.id));
+    stickiesRef.current = [...stickiesRef.current, { id, blockId: b.id, x: g.x, y: g.y - (topsRef.current[b.id] ?? 0), w: 0, text: "", color: "", tbl: g.table }];
+    sel.current = new Set(); pushHist(s0); tblBefore.current = snap(); setActiveTbl(id); bump(); schedule();
+    flash(`Tabelle ${g.table.rows.length} × ${g.table.cols.length} · Grenzen ziehen, ＋ fügt ein, Zellen antippen · Rückgängig mit Strg+Z`);
+  };
+  const setTblActive = (id: string | null) => {
+    if (activeTbl && activeTbl !== id) { const b0 = tblBefore.current; tblBefore.current = null; if (b0 && b0.stickies !== stickiesRef.current) pushHist(b0); }
+    if (id && id !== activeTbl) tblBefore.current = snap();
+    setActiveTbl(id);
+  };
   /** Skizze (Lasso-Auswahl) deuten: Dreieck/Viereck → Figur, Kreis → Kugel, Schrägbild → Körper. Ersetzt die Skizze, Rückgängig holt sie zurück. */
   const geoFromSelection = () => {
     const chosen = strokes.current.filter((q) => sel.current.has(q.id) && q.tool === "pen" && !q.tape && !q.anchor && q.pts.length > 1);
@@ -3776,7 +3795,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     for (const s of strokes.current) if (s.blockId === lastId) end = Math.max(end, bbox(s).y1 + 20);
     for (const t of textFields.current) if (t.blockId === lastId) end = Math.max(end, t.y + t.height + 20);
     for (const im of imagesRef.current) if (im.blockId === lastId) end = Math.max(end, im.y + im.h);
-    for (const n of stickiesRef.current) if (n.blockId === lastId) end = Math.max(end, n.y + (n.geo ? geoBounds(drawGeo(n.geo)).y1 + 20 : n.cmt ? 20 : 140));
+    for (const n of stickiesRef.current) if (n.blockId === lastId) end = Math.max(end, n.y + (n.geo ? geoBounds(drawGeo(n.geo)).y1 + 20 : n.cmt ? 20 : n.tbl ? n.tbl.rows.reduce((a, b) => a + b, 0) + 30 : 140));
     const paper = (b: Block, y0: number, len: number) => { for (let y = 0; y < len - 1; y += EXPORT_TH) out.push({ y0: y0 + y, h: EXPORT_TH, contentH: Math.min(EXPORT_TH, len - y), block: b, pdf: false }); };
     for (const b of bs) {
       const t = topsRef.current[b.id] ?? 0;
@@ -3904,7 +3923,8 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         ctx.restore();
       });
       for (const n of stickiesRef.current) if (n.geo) paintGeo(ctx, n.geo, n.x, (topsRef.current[n.blockId] ?? 0) + n.y);
-      for (const n of stickiesRef.current) { if (n.geo || n.cmt) continue; // Kommentare werden nicht mitgedruckt // Notizzettel: Fläche mit Rand, Text wie auf dem Zettel
+      for (const n of stickiesRef.current) if (n.tbl) paintTable(ctx, n.tbl, n.x, (topsRef.current[n.blockId] ?? 0) + n.y);
+      for (const n of stickiesRef.current) { if (n.geo || n.cmt || n.tbl) continue; // Kommentare werden nicht mitgedruckt // Notizzettel: Fläche mit Rand, Text wie auf dem Zettel
         const t = (topsRef.current[n.blockId] ?? 0) + n.y, lines = n.folded ? [n.text.split("\n")[0] ?? ""] : n.text.split("\n"), h = 30 + (n.folded ? 0 : Math.max(60, lines.length * 26));
         if (t + h < y0 || t > y0 + TH) continue;
         ctx.fillStyle = n.color; ctx.fillRect(n.x, t, n.w, h); ctx.strokeStyle = "#191620"; ctx.lineWidth = 1.5; ctx.strokeRect(n.x, t, n.w, h);
@@ -5093,7 +5113,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
         </div>}
         <div ref={scRef} className="xnts-canvas-scroll flex-1 min-w-0 overflow-auto relative" style={{ touchAction: IS_IOS ? "pan-x pan-y" : "none", WebkitOverflowScrolling: "touch", cursor: tool === "laser" ? "none" : readOnly ? "grab" : tool === "lasso" ? "crosshair" : tool === "eraser" ? "none" : tool === "text" ? "text" : tool === "sticky" ? "copy" : tool === "space" ? "row-resize" : "default" }}
           onDragEnter={onDragEnterExt} onDragOver={onDragOverExt} onDragLeave={onDragLeaveExt} onDrop={onDropExt}
-          onPointerDownCapture={(e) => { const on = (e.target as Element).closest?.<HTMLElement>(".xnts-img"); if (selImg && on?.dataset.img !== selImg && !on?.classList.contains("xnts-img--crop")) setSelImg(null); if (activeGeo && !(e.target as Element).closest?.(".xnts-geo")) setActiveGeo(null); }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+          onPointerDownCapture={(e) => { const on = (e.target as Element).closest?.<HTMLElement>(".xnts-img"); if (selImg && on?.dataset.img !== selImg && !on?.classList.contains("xnts-img--crop")) setSelImg(null); if (activeGeo && !(e.target as Element).closest?.(".xnts-geo")) setActiveGeo(null); if (activeTbl && !(e.target as Element).closest?.(".xnts-tbl-wrap")) setTblActive(null); }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
           onPointerLeave={(e) => { if (e.pointerType !== "touch" && !gestureOn.current && hover.current) { hover.current = null; schedule(); } }}
           onLostPointerCapture={(e) => { if (e.pointerType !== "touch" && gestureOn.current && e.pointerId === penPointer.current) finishDangling(e); }}
           onContextMenu={(e) => e.preventDefault() /* Stift-Seitentaste und „Gedrückt halten“ unter Windows öffnen sonst das Kontextmenü und brechen den Strich ab */}
@@ -5175,7 +5195,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                     {im.free && ([4, 5, 6, 7] as const).map((k) => <span key={k} className={"xnts-img__edge xnts-img__edge--" + ["n", "e", "s", "w"][k - 4]} style={{ transform: `scale(${1 / zoom})` }} title="Ziehen: nur in diese Richtung" onPointerDown={(e) => startImageDrag(e, im, "resize", k)} />)}
                   </>}
                 </div>; })}
-              {stickiesRef.current.filter((n) => !n.geo && !n.cmt && tops[n.blockId] !== undefined).map((n) => (
+              {stickiesRef.current.filter((n) => !n.geo && !n.cmt && !n.tbl && tops[n.blockId] !== undefined).map((n) => (
                 <div key={n.id} className={"xnts-sticky" + (n.folded ? " is-folded" : "")} style={{ left: n.x, top: tops[n.blockId] + n.y, width: n.w, background: n.color }} onPointerDown={(e) => e.stopPropagation()}>
                   <div className="xnts-sticky__bar" onPointerDown={(e) => { if (!readOnly) startStickyDrag(e, n); }} title={readOnly ? undefined : "Ziehen: Zettel verschieben"}>
                     <span aria-hidden="true">⋮⋮</span>
@@ -5204,6 +5224,14 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
                 </div>
               ))}
             </div>
+            {stickiesRef.current.filter((n) => n.tbl && tops[n.blockId] !== undefined).map((n) => (
+              <div key={n.id} className="absolute xnts-tbl-wrap" style={{ left: n.x * zoom, top: (tops[n.blockId] + n.y) * zoom, zIndex: activeTbl === n.id ? 26 : 3 }}>
+                <TableObject data={n.tbl!} zoom={zoom} active={activeTbl === n.id} editable={canEdit && !pdfDeleteMode} onActivate={(on) => setTblActive(on ? n.id : null)}
+                  onEdit={(tbl) => editSticky(n.id, { tbl })}
+                  onChange={(tbl) => { if (tblBefore.current && tblBefore.current.stickies !== stickiesRef.current) { pushHist(tblBefore.current); } else pushHist(snap()); editSticky(n.id, { tbl }); tblBefore.current = snap(); }}
+                  onMoveStart={(e) => { const el = (e.currentTarget as Element).closest<HTMLElement>(".xnts-tbl-wrap"); if (!el) return; dragElement(e, el, (dx, dy) => { const s0 = snap(), abs = (topsRef.current[n.blockId] ?? 0) + n.y + dy, b = blockAt(abs); flushSync(() => editSticky(n.id, { x: clamp(n.x + dx, -20, PAGE_W), y: abs - (topsRef.current[b.id] ?? 0), blockId: b.id })); pushHist(s0); tblBefore.current = snap(); }); }}
+                  onDelete={() => { tblBefore.current = null; deleteSticky(n.id); setActiveTbl(null); flash("Tabelle gelöscht · Rückgängig mit Strg+Z"); }} />
+              </div>))}
             {stickiesRef.current.filter((n) => n.geo && tops[n.blockId] !== undefined).map((n) => (
               <div key={n.id} className="absolute" style={{ left: n.x * zoom, top: (tops[n.blockId] + n.y) * zoom, width: 0, height: 0, zIndex: activeGeo === n.id ? 26 : undefined }}>
                 <GeoObject data={n.geo!} zoom={zoom} active={activeGeo === n.id} editable={canEdit && !pdfDeleteMode} onActivate={(on) => setActiveGeo(on ? n.id : null)}
@@ -5427,6 +5455,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
           {tool === "lasso" && sel.current.size > 0 && abtn("▭ In Rechteck", lassoToRect, false)}
           {inkSelected && abtn("📈 Als Graph", openFunctionForSelection, false)}
           {inkSelected && abtn("◬ Als Geometrie", geoFromSelection, false)}
+          {inkSelected && abtn("▦ Als Tabelle", tableFromSelection, false)}
           {(sel.current.size > 0 || !!selImg) && abtn("💬 Kommentar", commentAtSelection, false)}
           {(sel.current.size > 0 || !!selImg || !parts.length) && abtn("Kopieren", copySel, sel.current.size === 0 && !selImg)}
           {abtn("Einfügen", pasteClip, !clipFilled)}

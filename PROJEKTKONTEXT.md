@@ -59,6 +59,18 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.38 (18.12.2026, Tabelle über Lasso, Versionsnummer der Apps) – vom Projektinhaber direkt beauftragt
+
+- **Tabelle aus Handschrift:** Ein gezeichnetes Gitter (waagerechte und senkrechte Linien, auch ein Rechteck in einem Zug) mit dem Lasso umfahren und „▦ Als Tabelle“ tippen.
+  - Die Gitterlinien werden zur echten Tabelle, die übrige Handschrift in den Zellen bleibt stehen.
+  - Gespeichert wird als Zettel mit dem neuen Feld `tbl` (Breiten, Höhen, Zelltexte). Die Tabelle wandert mit Seiten und Rückgängig mit und kommt mit in PDF und Bild.
+- **Bedienen:**
+  - Ruhend zeigt die Tabelle nur Linien und Text, und der Stift schreibt frei darüber.
+  - Das kleine ▦ links oben öffnet die Bearbeitung: Zellen beschreiben, jede Spalten- oder Zeilengrenze einzeln ziehen (die anderen behalten ihre Größe), mit ＋ an jeder Grenze dort eine Spalte oder Zeile einfügen.
+  - Die Leiste darunter hat „Zeile löschen“, „Spalte löschen“, ✥ Verschieben, 🗑 und „Fertig“.
+- **Versionsnummer der Apps:** Windows (`src-tauri`) und Android (`build.gradle`) tragen jetzt dieselbe Version wie die Web-App, bisher stand dort 1.0.21. Android `versionCode` 38.
+- **Nicht so:** Schrägen oder krummen Strichen wird nicht zur Tabelle. Handschrift in Zellen wird nicht in Text umgewandelt.
+
 ### Version 1.0.37 (18.12.2026, Desktop- & Laptop-Modus, Klicken & Tippen, Kommentare) – vom Projektinhaber direkt beauftragt
 
 - **Desktop & Laptop** (Einstellungen → Darstellung → „Leiste und Gerät“, neuer Schlüsselwert `desktop` im bestehenden Schlüssel `xnts-bar-layout`):
