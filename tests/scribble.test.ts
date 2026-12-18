@@ -166,3 +166,14 @@ test("Schreibschrift (m, ii, nun) neben einem Wort löscht dieses nicht", () => 
   const touching = sample((t) => { const u = t * 4; return { x: 79 + u * 6, y: 36 - 24 * Math.abs(Math.sin(u * Math.PI)) }; }, 250), i2 = scribbleInfo(touching);
   if (i2) for (const letter of word(10, 70, 10, 26)) assert.ok(!scribbleCovers(touching, i2, letter, 5), "angrenzendes Wort bleibt");
 });
+test("enges kleines m direkt neben einem I löscht das I nicht (Aufnahme 18.12., 441 %)", () => {
+  const z = 4.41, u = 1 / z, I = sample((t) => ({ x: 100, y: 100 + t * 9 }), 30);
+  for (const [w, h, gap] of [[3, 6, 0.8], [3.5, 6, 0.5], [4, 7, 1], [3, 5, 0.3]]) {
+    seed = 3;
+    const x = 100 + gap, b = 109, tp = b - h; // m in einem Zug: runter, zurück hoch, Bogen, runter, hoch, Bogen, runter
+    const wp = [[x, b], [x, tp + 0.5], [x + 0.1, b - 0.3], [x + 0.2, tp + 1], [x + w / 2, tp], [x + w, tp + 1], [x + w, b], [x + w + 0.1, tp + 1], [x + 1.5 * w, tp], [x + 2 * w, tp + 1], [x + 2 * w, b]];
+    const m: P[] = []; for (let k = 1; k < wp.length; k++) for (let i = 0; i < 14; i++) { const t = i / 14; m.push({ x: wp[k - 1][0] + (wp[k][0] - wp[k - 1][0]) * t + (rnd() - 0.5) * 0.15, y: wp[k - 1][1] + (wp[k][1] - wp[k - 1][1]) * t + (rnd() - 0.5) * 0.15 }); }
+    const info = scribbleInfo(m, u);
+    if (info) assert.ok(!scribbleCovers(m, info, I, Math.max(1.5, 9 / z) + 0.5), `I bleibt stehen (m ${w}×${h}, Abstand ${gap})`);
+  }
+});

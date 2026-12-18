@@ -59,6 +59,24 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.41 (18.12.2026, morgens: Rückmeldungen vom iPad)
+
+- **Kritzelradierer löschte beim Schreiben:** Ein enges, kleines „m“ direkt neben einem „I“ wurde als „wandernder Zickzack“ (Durchstreichen) erkannt und löschte das „I“. Das zeigte die Aufnahme bei 441 % Zoom.
+  - Jetzt braucht der wandernde Zickzack mindestens **6 Züge**; ein m hat 5.
+  - Gelöscht wird nur, was zu ≥ 60 % **innerhalb** des Kritzels liegt, nicht nur im Toleranzrand.
+  - Die Toleranz ist jetzt ≈ 9 Bildschirmpixel (`max(1,5; 9/Zoom)`) statt mindestens 4 Einheiten, die bei hohem Zoom breiter als ein Buchstabe waren.
+  - Neuer Test mit vier m-Varianten.
+- **Liquid Glass für alle Fenster:**
+  - Aufklapp-Fenster (Strichart, Stift, Farbe …), das Mikrofon-Menü und die Lasso-Leiste haben jetzt eine getönte Fläche (Fenster ab 72 % statt 90 %) mit starkem Weichzeichner (`--g-pop-blur`), Lichtkante und feinem Glanz.
+  - „Effekt aus“ und „Transparenz reduzieren“ bleiben deckend.
+- **Hinweis Tabelle:** „▦ Als Tabelle“ gibt es seit 1.0.38. Auf dem iPad fehlte der Knopf, weil dort noch eine ältere Version lief.
+- **Zugelaufene Bäuche (g, a, δ) bei 428–457 % Zoom:** Der Fleck bleibt nach Schließen und Öffnen, ist also kein Anzeigefehler. Die Ursache: Stark hineingezoomt schreibt man auf dem Papier winzig (≈ 1–2 mm), der 1,1-px-Stift ist dafür zu dick.
+  - Neu ist die Option **„Stärke folgt Zoom“** im Stift-Fenster. Sie ist an, Schlüssel `xnts-zoom-width`, wieder ausschaltbar.
+  - Ab 150 % Zoom bekommen neue Handschrift-Striche die Stärke × 1,5/Zoom, höchstens herunter auf 35 % der eingestellten Stärke. Sie wirken auf dem Bildschirm also etwa gleich dick.
+  - Das Fenster zeigt die wirksame Stärke („jetzt 0,9 px“).
+  - Textmarker, Formen und Linien bleiben unverändert, ebenso vorhandene Striche.
+- **Offen:** Der Nutzer meldet, dass das Schreiben „nicht flüssig“ läuft, weiß aber nicht genau, wann. Das muss auf dem iPad gemessen werden.
+
 ### Version 1.0.40 (18.12.2026, PDF/A-Export) – vom Projektinhaber direkt beauftragt
 
 - **„Als PDF/A (Archiv)“** im Menü „Mehr“ neben „Als PDF exportieren“. Seitenauswahl wie beim normalen PDF.

@@ -136,7 +136,7 @@ export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
   const knot = overdraw >= 1.9 && fill >= 0.22 && length / diag >= 4.5 && (circling || sharp >= 6);
   if (zigzag || knot) return { bounds: { x0, y0, x1, y1 }, overdraw, fill, zigzag, reversals: Math.max(sharp, projRev), loops: circling };
   // Wandernder Zickzack („Durchstreichen“ wie in GoodNotes): viele dichte Auf-und-ab-Züge quer zur Hauptrichtung, die
-  // über ein Wort laufen. Mindestens fünf Züge, jeder über ≥ 60 % der Höhe, Vorschub je Zug ≤ 45 % der Höhe.
+  // über ein Wort laufen. Mindestens sechs Züge (ein „m“ hat fünf), jeder über ≥ 60 % der Höhe, Vorschub je Zug ≤ 45 % der Höhe.
   {
     const cx = -Math.sin(ang), cy = Math.cos(ang), ux = Math.cos(ang), uy = Math.sin(ang);
     let m0 = Infinity, m1 = -Infinity, a0 = Infinity, a1 = -Infinity;
@@ -150,7 +150,7 @@ export function scribbleInfo(pts: P[], unit = 1): ScribbleInfo | null {
       if (dir > 0 && v < hi - hyst) { legs++; dir = -1; lo = v; }
       else if (dir < 0 && v > lo + hyst) { legs++; dir = 1; hi = v; }
     }
-    if (H >= 6 * unit && legs >= 5 && (a1 - a0) / legs <= 0.45 * H && length / diag > 3)
+    if (H >= 6 * unit && legs >= 6 && /* ein m hat genau 5 Züge */ (a1 - a0) / legs <= 0.45 * H && length / diag > 3)
       return { bounds: { x0, y0, x1, y1 }, overdraw, fill, zigzag: false, reversals: legs - 1, loops: false, sweep: true };
   }
   return null;
@@ -172,7 +172,13 @@ export function scribbleCovers(scratch: P[], info: ScribbleInfo, target: P[], ra
   // Dicht übermalt: liegt das Ziel größtenteils im Kritzel und sind die meisten seiner Punkte vom Kritzel bedeckt, ist es
   // eindeutig durchgestrichen – auch wenn die Züge parallel zu seinen Linien laufen (kaum echte Kreuzungen, z. B. „l“).
   const dense = inside / target.length >= 0.6 && coveredShare(scratch, target, radius) >= 0.6;
-  if (info.sweep) return dense; // wandernder Zickzack: nur, was er wirklich übermalt (Schreibschrift daneben bleibt)
+  if (info.sweep) { // wandernder Zickzack: nur, was er wirklich übermalt (Schreibschrift daneben bleibt)
+    // 18.12.2026: ein enges, kleines „m“ direkt neben einem „I“ löschte das I (Bildschirmaufnahme „Im“). Beim echten
+    // Durchstreichen liegt das Wort INNERHALB des Kritzels; ein Nachbarbuchstabe liegt daneben (nur im Toleranzrand).
+    let strict = 0;
+    for (const p of target) if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) strict++;
+    return dense && strict / target.length >= 0.6;
+  }
   if (dense) return true;
   // Ein nachgezogener Buchstabe (n, r, d, e …) sieht für die Erkennung wie ein kurzes Kritzel aus. Damit er den
   // Nachbarbuchstaben, den er beim Schreiben nur berührt, nicht löscht (Schrift verschwand), muss ein Kritzel sein Ziel
