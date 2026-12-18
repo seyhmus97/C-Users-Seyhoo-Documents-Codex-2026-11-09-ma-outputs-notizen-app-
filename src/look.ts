@@ -71,16 +71,18 @@ export const setGlassAlpha = (v: number) => { state = { ...state, glassAlpha: nu
 export const setGlassFx = (v: number) => { state = { ...state, glassFx: num(String(v), 0, 100, 80) }; write(FX_KEY, String(state.glassFx)); applyGlass(); emit(); };
 
 /**
- * Setzt --g-alpha (Leisten), --g-pop-alpha (Fenster mit Text, nie unter 72 %, mit starkem Weichzeichner) und --g-blur am <html>.
+ * Setzt --g-alpha (Leisten), --g-pop-alpha (Fenster mit Text, nie unter 90 %) und --g-blur am <html>.
  * Die Leisten liegen nie über dem Papier; durch das Glas schimmert der Farbverlauf des Themas (.xnts-topbar).
  */
 export function applyGlass() {
   const root = document.documentElement, fx = state.glassFx;
   const a = fx === 0 ? 1 : Math.max(0.15, (state.glassAlpha / 100) * (1 - 0.35 * (fx / 100)));
   root.style.setProperty("--g-alpha", a.toFixed(3));
-  // 18.12.2026: Fenster sollen wie die Leisten nach Glas aussehen (Wunsch Projektinhaber). Darum bis 72 % herunter –
-  // dafür mit starkem Weichzeichner (--g-pop-blur), sodass Schrift dahinter nie lesbar wird.
-  root.style.setProperty("--g-pop-alpha", String(Math.max(0.72, Math.min(1, state.glassAlpha / 100 + 0.12))));
+  // Fenster über dem hellen Papier: gleiches Glas wie die Leiste, aber mit Mindest-Deckkraft – dunkles Glas über Weiß
+  // wirkt sonst grau-trüb (Rückmeldung 18.12.2026). Hell ≥ 60 %, dunkel ≥ 82 %.
+  root.style.setProperty("--g-win-alpha-light", Math.max(a, 0.6).toFixed(3));
+  root.style.setProperty("--g-win-alpha-dark", Math.max(a, 0.82).toFixed(3));
+  root.style.setProperty("--g-pop-alpha", String(Math.max(0.9, Math.min(1, state.glassAlpha / 100 + 0.12))));
   root.style.setProperty("--g-fx", String(fx / 100));
   root.style.setProperty("--g-blur", fx === 0 ? "none" : `blur(${Math.round(10 + fx * 0.1)}px) saturate(${Math.round(120 + fx * 0.8)}%)`);
   root.style.setProperty("--g-pop-blur", fx === 0 ? "none" : `blur(${Math.round(26 + fx * 0.14)}px) saturate(${Math.round(150 + fx * 0.5)}%)`);

@@ -763,12 +763,6 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       return Array.isArray(saved) ? [...new Set(saved.filter((c): c is string => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c)))].slice(0, 12) : [];
     } catch { return []; }
   });
-  // Stärke folgt Zoom (18.12.2026): stark hineingezoomt schreibt man winzig – ein 1,1-px-Stift ließ dann Bäuche von g, a, δ
-  // zulaufen. Ist die Option an, wird der Stift ab 150 % Zoom entsprechend dünner (auf dem Bildschirm etwa gleich dick),
-  // höchstens auf 35 % der eingestellten Stärke. Gilt nur für neue Handschrift (nicht Textmarker, Formen, Linien).
-  const [zoomWidth, setZoomWidth] = useState(() => { try { return localStorage.getItem("xnts-zoom-width") !== "0"; } catch { return true; } });
-  useEffect(() => { try { localStorage.setItem("xnts-zoom-width", zoomWidth ? "1" : "0"); } catch { /* nur für diese Sitzung */ } }, [zoomWidth]);
-  const zoomedSize = (v: number) => (zoomWidth ? Math.round(v * clamp(1.5 / zoomRef.current, 0.35, 1) * 100) / 100 : v);
   const [pressureSensitivity, setPressureSensitivity] = useState(() => {
     try { const saved = Number(localStorage.getItem("notizraum-pressure-sensitivity")); return Number.isFinite(saved) && saved >= 0.25 && saved <= 2 ? saved : 1; }
     catch { return 1; }
@@ -2730,7 +2724,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       holdAnchor.current = { x: e.clientX, y: e.clientY }; holdAt.current = performance.now();
       const b = blockAt(d.y);
       const strokeTool = activePen.kind === "marker" ? "highlighter" : useTool;
-      cur.current = { id: uid(), blockId: b.id, tool: strokeTool, color, size: strokeTool === "pen" ? zoomedSize(size) : size, penKind: activePen.kind, lineStyle, ...artFlag, ...(activePen.strength !== undefined && activePen.strength !== 50 ? { st: activePen.strength } : {}), pts: [{ x: d.x, y: d.y - topsRef.current[b.id], p: e.pointerType === "pen" && e.pressure > 0 ? e.pressure : 0.5 }] };
+      cur.current = { id: uid(), blockId: b.id, tool: strokeTool, color, size, penKind: activePen.kind, lineStyle, ...artFlag, ...(activePen.strength !== undefined && activePen.strength !== 50 ? { st: activePen.strength } : {}), pts: [{ x: d.x, y: d.y - topsRef.current[b.id], p: e.pointerType === "pen" && e.pressure > 0 ? e.pressure : 0.5 }] };
       inkFilter.current = createInkFilter(); filterInk(inkFilter.current, d.x, d.y - topsRef.current[b.id], e.timeStamp, inkSmoothingRef.current, zoomRef.current); // Startpunkt exakt
     } else if (useTool === "text") {
       const b = blockAt(d.y), id = uid();
@@ -4654,8 +4648,6 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             </div>
             <input type="range" min={0} max={100} step={1} value={sizeToPos(size)} onChange={(e) => setPenSize(posToSize(+e.target.value))} aria-label="Strichstärke frei einstellen, von 0,2 bis 20 px" aria-valuetext={`${fmtPx(size)} px`} />
             <div className="xnts-pop__ends"><span>sehr fein</span><span>sehr dick</span></div>
-            {!marker && <label className="xnts-pop__check" title="Stark hineingezoomt wird die Schrift auf dem Papier winzig. Damit Bäuche (g, a, e) nicht zulaufen, schreibt der Stift dann dünner – auf dem Bildschirm etwa gleich dick.">
-              <input type="checkbox" checked={zoomWidth} onChange={(e) => setZoomWidth(e.target.checked)} /> Stärke folgt Zoom{zoomWidth && zoom > 1.5 ? ` · jetzt ${fmtPx(zoomedSize(size))} px` : ""}</label>}
             <strong>{strengthTitle}{activePen.kind === "pencil" ? ` · ${HARDNESS[Math.min(8, Math.floor((strength / 100) * 9))]}` : ""}</strong>
             <input type="range" min={0} max={100} step={1} value={strength} onChange={(e) => changePen({ strength: +e.target.value })} aria-label={`${strengthTitle} von schwach bis stark`} />
             <div className="xnts-pop__ends"><span>schwach</span><span>stark</span></div>

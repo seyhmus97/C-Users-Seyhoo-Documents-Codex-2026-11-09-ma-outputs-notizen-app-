@@ -59,6 +59,17 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.42 (18.12.2026, 10:15)
+
+- **„Stärke folgt Zoom“ wieder entfernt.** Der Nutzer will den Stift wie vorher, und der Fehler am g blieb trotzdem. Der Schlüssel `xnts-zoom-width` wird nicht mehr gelesen.
+- **Fenster mit GENAU dem Glas der oberen Leiste:**
+  - Gilt für Aufklapp-Fenster, Mikrofon-Menü, Lasso-Leiste, Tabellen-Leiste und Kommentarkarten.
+  - Gleiche Glasfarbe (`--g-glass-rgb`), gleicher Weichzeichner (`--g-blur`), gleicher Rand, Schatten und Schrift (`--g-ink`). Die `--g-pop-*`-Variablen zeigen in den Fenstern auf die Leistenwerte.
+  - Mindest-Deckkraft über dem hellen Papier (`--g-win-alpha-light` ≥ 60 %, `--g-win-alpha-dark` ≥ 82 %), weil dunkles Glas über Weiß sonst grau-trüb wirkt.
+  - Der Selektor ist doppelt (`:is(…):is(…)`), damit er die alte Dunkel-Regel `.notiz-workspace[data-theme="dark"] .bg-white\/95` schlägt, die die Lasso-Leiste fast schwarz machte.
+  - `--g-pop-alpha` ist wieder ≥ 90 % wie vor 1.0.41.
+- **Offen: diagonaler Strich durch g, a und f** (Fotos 10:09). Vermutung: Beim Schreiben greift „Glätten durch Halten“ (`applySmartHold`). Eine kurze Pause unten am Stamm macht daraus eine Linie, die dann dem Stift folgt. Der Nutzer wurde gebeten, mit Smart Shapes aus zu testen.
+
 ### Version 1.0.41 (18.12.2026, morgens: Rückmeldungen vom iPad)
 
 - **Kritzelradierer löschte beim Schreiben:** Ein enges, kleines „m“ direkt neben einem „I“ wurde als „wandernder Zickzack“ (Durchstreichen) erkannt und löschte das „I“. Das zeigte die Aufnahme bei 441 % Zoom.

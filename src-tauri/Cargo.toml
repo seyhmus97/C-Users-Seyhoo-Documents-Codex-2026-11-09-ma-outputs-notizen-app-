@@ -1,6 +1,6 @@
 [package]
 name = "notizraum"
-version = "1.0.41"
+version = "1.0.42"
 description = "Lokaler Lernraum für PDFs und handschriftliche Notizen"
 authors = ["Notizraum"]
 edition = "2021"
