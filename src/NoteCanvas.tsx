@@ -58,7 +58,7 @@ const HL_OPACITY_LIGHT = 0.38, HL_OPACITY_DARK = 0.4;
 const GRID_PX = 19, GRID_L_PX = 28, GRID_INK = (dark: boolean) => (dark ? "#334155" : "#D0D1D2");
 /** Größter Maßstab (≤ want) für eine w×h-Zeichenfläche: iPadOS erlaubt höchstens 16,7 Mio. Pixel und 8192 px Kantenlänge. */
 const maxCanvasScale = (w: number, h: number, want: number) => Math.max(0.1, Math.min(want, 8192 / Math.max(1, w, h), Math.sqrt(16_000_000 / Math.max(1, w * h))));
-const PAGE_W = 794, MIN_GAP = 16, SPACE_STEP = 200, TAIL_GROW = 1200, MIN_Z = 0.25, MAX_Z = 8; // 25–800 %: feine Details beim Zeichnen (PDF-Raster bleibt bei 3× gedeckelt, Tinte bleibt scharf)
+const PAGE_W0 = 794, FLAECHE_W0 = 2400, FLAECHE_STEP = 1200, MIN_GAP = 16, SPACE_STEP = 200, TAIL_GROW = 1200, MIN_Z = 0.25, MAX_Z = 8; // 25–800 %: feine Details beim Zeichnen (PDF-Raster bleibt bei 3× gedeckelt, Tinte bleibt scharf)
 type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "shape" | "line" | "text" | "tape" | "laser" | "sticky" | "space" | "comment";
 type TapeMode = "rechteck" | "gerade" | "drehung" | "freihand";
 // Shape, recognizeShape, stripEndHooks: siehe shapeRecognition.ts
@@ -436,7 +436,7 @@ const cutStroke = (s: Stroke, top: number, cx: number, cy: number, r: number, st
 };
 
 /* ───────── PDF-Rasterbilder (Web Worker) ───────── */
-const RASTER_SCALE = 2; // Rasterbreite = PAGE_W × 2 px; darüber zeichnet PdfPage zusätzlich scharf per Canvas
+const RASTER_SCALE = 2; // Rasterbreite = PAGE_W0 × 2 px; darüber zeichnet PdfPage zusätzlich scharf per Canvas
 /** Geometrie-Objekt auf eine Leinwand zeichnen (PDF-/Bild-Export) – dieselbe Zeichenliste wie auf dem Bildschirm */
 const paintGeo = (ctx: CanvasRenderingContext2D, g: GeoData, ox: number, oy: number) => {
   ctx.save(); ctx.translate(ox, oy); ctx.lineCap = ctx.lineJoin = "round";
@@ -476,7 +476,7 @@ const rasterizeInWorker = (buf: ArrayBuffer, onPage: (pageNum: number, numPages:
       else if (m.type === "done") finish();
     };
     w.onerror = () => { ok = false; finish(); };
-    const msg: RasterIn = { type: "start", data: buf, width: PAGE_W * RASTER_SCALE, quality: 0.86, pages, password };
+    const msg: RasterIn = { type: "start", data: buf, width: PAGE_W0 * RASTER_SCALE, quality: 0.86, pages, password };
     w.postMessage(msg, [buf]);
   });
 
@@ -546,7 +546,7 @@ function PdfPage({ doc, docId, pageNum, height, zoom, getRoot, cropTop = 0, show
   // Double-Buffering: scharfes Bitmap offscreen rendern, erst nach Abschluss in einem Zug austauschen
   useEffect(() => {
     if (!visible) return;
-    const cap = Math.sqrt(MAX_PIXELS / (PAGE_W * height));
+    const cap = Math.sqrt(MAX_PIXELS / (PAGE_W0 * height));
     const need = Math.min((window.devicePixelRatio || 1) * rz, 3, cap);
     if (imgUrl && need <= RASTER_SCALE * 1.1) { // Rasterbild genügt: kein Rendern im Haupt-Thread, Canvas freigeben
       const cv = ref.current;
@@ -562,7 +562,7 @@ function PdfPage({ doc, docId, pageNum, height, zoom, getRoot, cropTop = 0, show
         const page = await doc.getPage(pageNum);
         if (cancelled) return;
         const base = page.getViewport({ scale: 1 });
-        const vp = page.getViewport({ scale: (PAGE_W / base.width) * need });
+        const vp = page.getViewport({ scale: (PAGE_W0 / base.width) * need });
         off.width = Math.ceil(vp.width); off.height = Math.ceil(vp.height);
         const ctx = off.getContext("2d");
         if (!ctx) return;
@@ -591,14 +591,14 @@ function PdfPage({ doc, docId, pageNum, height, zoom, getRoot, cropTop = 0, show
 
   // Unten das native, unselektierbare Rasterbild (sofort da, kein Weiß), darüber das scharfe Canvas bei hohem Zoom
   return (
-    <div className="relative overflow-hidden" style={{ width: PAGE_W, height: shownH ?? height }}>
-    <div className="absolute left-0" style={{ top: -cropTop, width: PAGE_W, height }}>
+    <div className="relative overflow-hidden" style={{ width: PAGE_W0, height: shownH ?? height }}>
+    <div className="absolute left-0" style={{ top: -cropTop, width: PAGE_W0, height }}>
       {imgUrl && (
         <img src={imgUrl} alt="" draggable={false} decoding="async"
           className="absolute inset-0 w-full h-full pointer-events-none select-none"
           style={{ userSelect: "none", WebkitUserSelect: "none" }} />
       )}
-      <canvas ref={ref} className="absolute inset-0 block pointer-events-none" style={{ width: PAGE_W, height }} />
+      <canvas ref={ref} className="absolute inset-0 block pointer-events-none" style={{ width: PAGE_W0, height }} />
     </div>
     </div>
   );
@@ -741,7 +741,12 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
   // Seitenformat der Notiz (Neue Notiz: A5/A4/A3/Letter/Endlos, hoch/quer). Fehlt es (alle älteren Notizen), gilt A4 hoch wie bisher.
   const [fmt, setFmt] = useState<PageFormat | undefined>(undefined);
   const fmtRef = useRef(fmt); fmtRef.current = fmt;
-  const pageH = pageHeightUnits(fmt), endless = fmt?.size === "Endlos";
+  // Unendliche Fläche (1.0.39): eigene Notizart nur für neue Notizen – breiter als 794 und wächst nach rechts (Breite in der Notiz gespeichert: „infW“).
+  // Alle anderen Notizen bleiben exakt 794 breit.
+  const flaeche = fmt?.size === "Flaeche";
+  const [infW, setInfW] = useState(FLAECHE_W0); const infWRef = useRef(infW); infWRef.current = infW;
+  const PAGE_W = flaeche ? infW : PAGE_W0;
+  const pageH = pageHeightUnits(fmt), endless = fmt?.size === "Endlos" || flaeche;
   const [color, setColor] = useState(() => startPen.color ?? COLORS[0]);
   const [size, setSize] = useState(() => startPen.size ?? 2.5);
   // Schriftgröße für neue Textfelder: eigene Einstellung (nicht mehr an die Stiftgröße gekoppelt), bleibt gespeichert, bis man sie ändert
@@ -1349,7 +1354,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
 
   /* ───── Speichern / Laden ───── */
   const save = useCallback(async () => {
-    try { if ((window as unknown as { restoring?: boolean }).restoring) return true; await kvSet("note:" + noteId, { blocks: blocksRef.current, strokes: strokes.current, texts: textFields.current, images: imagesRef.current, stickies: stickiesRef.current, audio: audioRef.current, tpl: tplRef.current, ...(fmtRef.current ? { fmt: fmtRef.current } : {}) }); setSaved(loadWarn.current || "Gespeichert"); return true; }
+    try { if ((window as unknown as { restoring?: boolean }).restoring) return true; await kvSet("note:" + noteId, { blocks: blocksRef.current, strokes: strokes.current, texts: textFields.current, images: imagesRef.current, stickies: stickiesRef.current, audio: audioRef.current, tpl: tplRef.current, ...(fmtRef.current ? { fmt: fmtRef.current } : {}), ...(fmtRef.current?.size === "Flaeche" ? { infW: infWRef.current } : {}) }); setSaved(loadWarn.current || "Gespeichert"); return true; }
     catch (err) {
       if (isQuotaError(err)) {
         setSaved("Speicher voll – NICHT gespeichert!");
@@ -1359,13 +1364,15 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     }
   }, [noteId]);
   const markDirty = useCallback(() => { setSaved("Speichert …"); clearTimeout(timer.current); timer.current = setTimeout(save, 600); }, [save]);
-  useEffect(() => { if (loaded.current) markDirty(); }, [blocks, tpl, fmt, markDirty]);
+  useEffect(() => { if (loaded.current) markDirty(); }, [blocks, tpl, fmt, infW, markDirty]);
+  /** Unendliche Fläche: wer nahe am rechten Rand schreibt, bekommt automatisch mehr Platz nach rechts */
+  const growRight = (x: number) => { if (fmtRef.current?.size === "Flaeche" && x > infWRef.current - 500) { const w = Math.ceil((x + 500) / FLAECHE_STEP) * FLAECHE_STEP; if (w > infWRef.current) { infWRef.current = w; setInfW(w); } } };
   useEffect(() => {
     let loadNote = "";
     (async () => {
       navigator.storage?.persist?.(); // verhindert, dass iPadOS/Browser die Daten selbständig löscht
       try {
-        const st = await kvGet<{ blocks: Block[]; strokes: Stroke[]; texts?: TextField[]; images?: ImageItem[]; stickies?: Sticky[]; audio?: AudioClip[]; tpl?: Tpl; fmt?: PageFormat }>("note:" + noteId);
+        const st = await kvGet<{ infW?: number; blocks: Block[]; strokes: Stroke[]; texts?: TextField[]; images?: ImageItem[]; stickies?: Sticky[]; audio?: AudioClip[]; tpl?: Tpl; fmt?: PageFormat }>("note:" + noteId);
         if (st?.blocks?.length) {
           let unreadable = 0;
           for (const id of new Set(st.blocks.map((b) => b.docId).filter(Boolean) as string[])) {
@@ -1380,6 +1387,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
             } catch { unreadable++; }
           }
           if (unreadable) loadNote = unreadable === 1 ? "1 PDF konnte nicht gelesen werden – Notiz ohne diese PDF geladen" : `${unreadable} PDFs konnten nicht gelesen werden – Notiz ohne sie geladen`;
+          if (typeof st.infW === "number" && st.infW >= FLAECHE_W0) setInfW(Math.round(st.infW));
           strokes.current = st.strokes; textFields.current = st.texts ?? []; imagesRef.current = Array.isArray(st.images) ? st.images : []; stickiesRef.current = Array.isArray(st.stickies) ? st.stickies : []; setAudioClips(Array.isArray(st.audio) ? st.audio : []); setBlocks(st.blocks); if (st.tpl) setTplState(st.tpl); if (isFormat(st.fmt)) setFmt(st.fmt);
         } else { // ganz neue Notiz: Format und Papier aus „Neue Notiz“ übernehmen
           const pf = takePendingFormat(noteId);
@@ -1471,7 +1479,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     const old = zoomRef.current, ox = Math.max(0, (sc.clientWidth - PAGE_W * old) / 2);
     anchor.current = { dx: (sc.scrollLeft + cx - ox) / old, dy: (sc.scrollTop + cy) / old, cx, cy };
     zoomRef.current = z; setZoomState(z);
-  }, []);
+  }, [PAGE_W]);
   useLayoutEffect(() => {
     const a = anchor.current, sc = scRef.current, rs = restoreScroll.current;
     if (rs && sc) { sc.scrollLeft = rs.left; sc.scrollTop = rs.top; restoreScroll.current = null; anchor.current = null; } // Handballen-Geste zurückgenommen
@@ -1829,7 +1837,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
     ctx.restore();
     lastFullKey.current = viewKey; lastFullBlocks.current = blocksRef.current;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tool, size, paperDark, pressureSensitivity, eraserSize]);
+  }, [tool, size, paperDark, pressureSensitivity, eraserSize, PAGE_W]); // PAGE_W: Unendliche Fläche ist breiter (sonst stimmte der Versatz nach dem Laden nicht)
   const schedule = useCallback(() => {
     if (raf.current) return; // Scrollereignisse bündeln, damit der Marker-Canvas nicht zwischen Frames leer bleibt
     raf.current = requestAnimationFrame(() => { raf.current = 0; draw(); });
@@ -3030,6 +3038,7 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
       setTool("lasso"); flash("Auswahl mit der Stift-Seitentaste · Lasso ist jetzt aktiv");
     }
     if (strokes.current !== before.current.strokes || (usedTool !== "text" && textFields.current !== before.current.texts) || imagesRef.current !== before.current.images) pushHist(before.current);
+    if (flaeche && strokes.current !== before.current.strokes) { let mx = 0; const old = new Set(before.current.strokes); for (const q of strokes.current) if (!old.has(q)) for (const v of q.pts) mx = Math.max(mx, v.x); growRight(mx); }
     bump(); // 1 Geste = 1 Undo-Schritt
     schedule();
   };
@@ -5287,6 +5296,9 @@ export default function NoteCanvas({ noteId, title, onLibrary, libraryOpen = fal
               <button type="button" className="xnts-more-space" style={{ top: (tops[lastB.id] + lastB.height) * zoom + 14, left: (PAGE_W * zoom) / 2 }}
                 onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); extendBlank(lastB); }}
                 title="Am Ende der Notiz mehr Schreibplatz anfügen">＋ Mehr Platz</button>); })()}
+            {flaeche && canEdit && !pdfDeleteMode && <button type="button" className="xnts-more-space xnts-more-right" style={{ top: 70, left: PAGE_W * zoom + 18 }}
+              onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); const w = infWRef.current + FLAECHE_STEP; infWRef.current = w; setInfW(w); flash("Fläche nach rechts erweitert"); }}
+              title="Unendliche Fläche nach rechts erweitern (passiert beim Schreiben am Rand auch von selbst)">＋ Mehr Platz rechts</button>}
             {pdfDeleteMode && blocks.map((b) => b.kind === "pdf" ? (
               <button key={"del-" + b.id} type="button" className="xnts-pdf-delete" style={{ top: tops[b.id] * zoom + 10, right: 10 }}
                 aria-label={`PDF-Seite ${pdfPageLabel(b)} löschen`} title={`PDF-Seite ${pdfPageLabel(b)} löschen (Rückgängig mit Strg+Z)`}

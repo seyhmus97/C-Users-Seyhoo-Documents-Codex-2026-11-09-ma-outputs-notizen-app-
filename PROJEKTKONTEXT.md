@@ -59,6 +59,17 @@ XNTS steht für Xnotes. Die Web- und Installationsversion umfasst persönliche N
 - Jede Notiz öffnet an der Stelle (Position und Zoom), an der man sie zuletzt verlassen hat; gespeichert pro Gerät (`xnts-view:<Notiz-ID>` im lokalen Speicher, nicht im Backup). Die Bibliothek merkt sich zusätzlich den Bildlauf je Ansicht.
 - Responsive Oberfläche, Hell- und Dunkelmodus, PWA-Installation und Offline-Nutzung.
 
+### Version 1.0.39 (18.12.2026, Unendliche Fläche) – vom Projektinhaber direkt beauftragt
+
+- **Neue Notizart „Unendliche Fläche“:** Sie wird unter „Neue Notiz“ → Format gewählt und gilt **nur für neue Notizen**. Bestehende Notizen und alle anderen Formate bleiben exakt 794 breit.
+- **Größe:** Die Fläche ist zu Beginn 2400 Einheiten breit, also etwa drei A4-Breiten, und hat keine Seitengrenzen wie bei „Endlos“.
+  - Wer nahe am rechten Rand schreibt, bekommt automatisch 1200 Einheiten mehr Platz.
+  - Zusätzlich gibt es rechts oben den Knopf „＋ Mehr Platz rechts“.
+  - Nach unten wächst die Fläche wie bisher.
+- **Speichern:** Format `Flaeche` im Feld `fmt`, die Breite im neuen Feld `infW` der Notiz. Ohne dieses Feld gelten 2400.
+- **Technik:** `PAGE_W` ist im Bauteil jetzt `flaeche ? infW : 794`. PDF-Seiten werden weiter mit 794 gezeichnet (`PAGE_W0`). `draw` und `setZoom` hängen jetzt auch von `PAGE_W` ab; ohne das war die Tinte nach dem Laden um ca. 200 px versetzt.
+- **Nicht so:** Die Fläche lässt sich nicht nach links oder oben erweitern. Der PDF-Export einer sehr breiten Fläche ist nicht auf dem iPad geprüft.
+
 ### Version 1.0.38 (18.12.2026, Tabelle über Lasso, Versionsnummer der Apps) – vom Projektinhaber direkt beauftragt
 
 - **Tabelle aus Handschrift:** Ein gezeichnetes Gitter (waagerechte und senkrechte Linien, auch ein Rechteck in einem Zug) mit dem Lasso umfahren und „▦ Als Tabelle“ tippen.

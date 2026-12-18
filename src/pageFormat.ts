@@ -5,7 +5,7 @@
  *  – die echte Größe in mm beim PDF-Export/Druck.
  * A5, A4 und A3 haben dasselbe Seitenverhältnis → gleiche Seitenhöhe, nur der Export wird kleiner/größer.
  */
-export type PaperSize = "A7" | "A6" | "A5" | "B5" | "A4" | "A3" | "Letter" | "Legal" | "Karte5x8" | "Endlos"; // A7/A6/5×8″: Karteikarten
+export type PaperSize = "A7" | "A6" | "A5" | "B5" | "A4" | "A3" | "Letter" | "Legal" | "Karte5x8" | "Endlos" | "Flaeche"; // A7/A6/5×8″: Karteikarten · Flaeche: Unendliche Fläche (1.0.39, nur neue Notizen; wächst nach rechts und unten)
 export type Orientation = "hoch" | "quer";
 export type PaperKind = "blank" | "lined" | "grid" | "gridL" | "dots" | "mm";
 export type PageFormat = { size: PaperSize; orient: Orientation };
@@ -17,6 +17,7 @@ export const SIZES: { id: PaperSize; label: string; mm: [number, number] }[] = [
   { id: "A7", label: "Karte A7", mm: [74, 105] }, { id: "A6", label: "Karte A6", mm: [105, 148] }, { id: "Karte5x8", label: "Karte 5×8″", mm: [127, 203.2] },
   { id: "A5", label: "DIN A5", mm: [148, 210] }, { id: "B5", label: "B5", mm: [176, 250] }, { id: "A4", label: "DIN A4", mm: [210, 297] }, { id: "A3", label: "DIN A3", mm: [297, 420] },
   { id: "Letter", label: "US Letter", mm: [215.9, 279.4] }, { id: "Legal", label: "US Legal", mm: [215.9, 355.6] }, { id: "Endlos", label: "Endlos", mm: [210, 297] },
+  { id: "Flaeche", label: "Unendliche Fläche", mm: [210, 297] },
 ];
 export const PAPERS: { id: PaperKind; label: string }[] = [
   { id: "gridL", label: "Kariert" }, { id: "grid", label: "Karo 5 mm" }, { id: "lined", label: "Liniert" }, { id: "dots", label: "Punkte" }, { id: "mm", label: "Millimeter" }, { id: "blank", label: "Blanko" },

@@ -2854,3 +2854,5 @@ html[data-look] .notiz-toolbar[data-desk] .xnts-bar__menurow label.xnts-bar__lab
 .xnts-tbl__bar button:disabled { opacity: .4; }
 .xnts-tbl__bar button.is-primary { background: var(--g-accent, #5738df); color: #fff; }
 .xnts-tbl__bar button.is-danger:hover { background: #fde2e2; color: #b91c1c; }
+/* ───────── 1.0.39: Unendliche Fläche ───────── */
+.xnts-more-space.xnts-more-right { transform: none; white-space: nowrap; }

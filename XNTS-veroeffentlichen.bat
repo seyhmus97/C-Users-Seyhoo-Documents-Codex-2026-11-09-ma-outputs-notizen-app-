@@ -24,7 +24,7 @@ git pull --ff-only origin main || goto fehler
 set "WEG="
 if exist .github\native-builds.yml (git rm -q .github/native-builds.yml && set "WEG=.github/native-builds.yml")
 git add -- %DATEIEN% || goto fehler
-git commit -m "Release XNTS 1.0.38: Tabelle per Lasso, Windows- und Android-Versionsnummer" -- %DATEIEN% %WEG% || goto fehler
+git commit -m "Release XNTS 1.0.39: Unendliche Flaeche als neue Notizart" -- %DATEIEN% %WEG% || goto fehler
 echo [6/6] Hochladen (evtl. GitHub-Anmeldung) ...
 git push origin main || goto fehler
 echo.
