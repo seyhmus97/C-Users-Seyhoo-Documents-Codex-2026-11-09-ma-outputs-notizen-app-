@@ -1,0 +1,1 @@
+export{M as startFonts}from"./NoteCanvas-euj_RD1R.js";

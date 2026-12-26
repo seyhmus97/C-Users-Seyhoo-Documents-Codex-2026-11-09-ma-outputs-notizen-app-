@@ -1,0 +1,1 @@
+import{r as e}from"./LabHub-BT_zA2zw.js";import{m as t}from"./lab3d-DLqAoCaE.js";import{t as n}from"./workRun-C86m-dmH.js";var r=n=>t.find(t=>t.id===e.find(e=>e.id===n)?.group)?.title??`Labor`,i=e=>n.find(t=>t.id===e)?.field??`Werkstatt`;export{i as jobName,r as labName};
