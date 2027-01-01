@@ -1,0 +1,1 @@
+function e(e){let t=Math.min(e,Math.max(1,e*.62)),n=e,r=16,i=0,a=0,o=6e3,s=1e9,c=!1,l=0;return{get dpr(){return n},get halb(){return c},bild(u){return l++,u>120?!1:(r=r*.95+u*.05,s+=u,r>(c?21:27)?(i+=u,a=0):(i=0,a=r<19.5?a+u:0),i>2500?(i=0,r=16,s<8e3&&(o=Math.min(6e4,o*2)),n>t?n=Math.max(t,n-.25):c=!0):a>o&&(a=0,s=0,c?c=!1:n<e&&(n=Math.min(e,n+.25))),c&&l%2==1)}}}export{e as t};
